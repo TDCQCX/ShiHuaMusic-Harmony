@@ -154,7 +154,8 @@ struct UserEditPage {
       }
       const token: string = this.globalData.getToken();
       const headers: Record<string, string> = {
-        'Authorization': token.length > 0 ? 'Bearer ' + token : ''
+        // 与服务端一致：上传头像同样发送裸 token
+        'Authorization': token
       };
       const config: request.UploadConfig = {
         url: HttpUtil.getBaseUrl() + '/user/updateUserAvatar',

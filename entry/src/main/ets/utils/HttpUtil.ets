@@ -73,7 +73,8 @@ export class HttpUtil {
   }
 
   static setToken(token: string): void {
-    HttpUtil.token = token;
+    // 统一存储裸 token：历史版本可能写入过带 'Bearer ' 前缀的值
+    HttpUtil.token = token.startsWith('Bearer ') ? token.substring(7) : token;
   }
 
   static getToken(): string {
@@ -249,7 +250,10 @@ export class HttpUtil {
       });
     }
     if (HttpUtil.token) {
-      headers['Authorization'] = HttpUtil.token.startsWith('Bearer ') ? HttpUtil.token : 'Bearer ' + HttpUtil.token;
+      // 后端 UserServiceImpl.logout / updateUserPassword 直接对请求头原值做 Redis delete，
+      // 而 LoginInterceptor 会自动剥掉 'Bearer ' 前缀再校验。
+      // 因此这里必须发送【裸 token】，否则退出登录删不掉服务端会话。
+      headers['Authorization'] = HttpUtil.token;
     }
     return headers;
   }
@@ -264,7 +268,8 @@ export class HttpUtil {
       });
     }
     if (HttpUtil.token) {
-      headers['authorization'] = HttpUtil.token.startsWith('Bearer ') ? HttpUtil.token : 'Bearer ' + HttpUtil.token;
+      // 同 buildHeaders：PATCH 走 rcp，同样必须发送裸 token
+      headers['authorization'] = HttpUtil.token;
     }
     return headers;
   }
