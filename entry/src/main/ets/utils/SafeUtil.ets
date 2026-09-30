@@ -5,6 +5,7 @@
  * 而 ArkTS 对 null 调用 .length / .trim 会直接抛错。
  * 统一经由此工具取值，避免运行时空指针崩溃。
  */
+import { HttpUtil } from './HttpUtil';
 export class SafeUtil {
   /** 取字符串，null / undefined 归一为空串 */
   static text(value: string | null | undefined): string {
@@ -23,10 +24,14 @@ export class SafeUtil {
   }
 
   /**
-   * 图片地址：有值用后端地址，否则用本地占位图。
-   * 直接用于 Image(...)，省去每处三元判断。
+   * 图片地址：有值则经 HttpUtil.mediaUrl 归一化（换网段自动改写主机，
+   * 并追加 Content-Type 覆写参数），否则用本地占位图。
+   * 直接用于 Image(...)，全应用统一入口。
    */
   static image(value: string | null | undefined, fallback: Resource): string | Resource {
-    return SafeUtil.hasText(value) ? (value as string) : fallback;
+    if (!SafeUtil.hasText(value)) {
+      return fallback;
+    }
+    return HttpUtil.mediaUrl(value, true);
   }
 }

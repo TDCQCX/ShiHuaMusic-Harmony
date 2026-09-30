@@ -5,6 +5,7 @@
  * 避免每个页面各写一份 toTrackModel 导致的字段遗漏与口径不一致。
  */
 import { SafeUtil } from './SafeUtil';
+import { HttpUtil } from './HttpUtil';
 import { Song, TrackModel } from '../types/common';
 
 export class TrackMapper {
@@ -19,8 +20,9 @@ export class TrackMapper {
       title: song.songName,
       artist: song.artistName,
       album: SafeUtil.text(song.album),
-      cover: SafeUtil.text(song.coverUrl),
-      url: SafeUtil.text(song.audioUrl),
+      // 封面按图片处理（追加 Content-Type 覆写）；音频不做该处理
+      cover: HttpUtil.mediaUrl(song.coverUrl, true),
+      url: HttpUtil.mediaUrl(song.audioUrl, false),
       duration: isNaN(seconds) ? 0 : Math.round(seconds * 1000),
       likeStatus: song.likeStatus ?? 0
     };

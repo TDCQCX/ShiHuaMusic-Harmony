@@ -198,19 +198,116 @@ export class HttpUtil {
   }
 
   /**
-   * 处理资源 URL（图片 / 音频）
-   * 后端返回完整地址（如 MinIO）时原样使用；
-   * 仅当接口返回相对路径时才拼接图片服务器地址。
+   * 媒体地址处理（对齐小程序 utils/url.js 的策略）
+   *
+   * 后端数据库里存的是固定绝对地址（例如 http://192.168.31.83:9000/...），
+   * 换机器或换网段后那些地址会失效，因此这里「按需改写」：
+   *   1) 已指向配置的 imageBaseUrl -> 保留主机与路径，仅做最小转义
+   *   2) 指向其它主机（历史数据里的 127.0.0.1 / 旧局域网 IP）-> 只换协议与主机，
+   *      保留 path 与 query
+   *   3) 相对路径 -> 拼接 imageBaseUrl
+   *
+   * @param url 后端返回的地址
+   * @param asImage 是否作为图片使用（追加 Content-Type 覆写，绕过 MinIO
+   *                对无扩展名封面返回 application/octet-stream 导致图片不渲染的问题）
    */
-  static processImageUrl(url: string): string {
-    if (!url) {
+  static mediaUrl(url: string | null | undefined, asImage: boolean = false): string {
+    if (url === null || url === undefined) {
       return '';
     }
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    const value: string = url.trim();
+    if (!value) {
+      return '';
+    }
+    let result: string;
+    if (HttpUtil.isUnderFileBase(value)) {
+      result = HttpUtil.escapeUrl(value);
+    } else {
+      const schemeIndex: number = value.indexOf('://');
+      if (schemeIndex !== -1) {
+        const pathStart: number = value.indexOf('/', schemeIndex + 3);
+        result = pathStart === -1
+          ? HttpUtil.fileBase() + '/'
+          : HttpUtil.escapeUrl(HttpUtil.fileBase() + HttpUtil.normalizePath(value.substring(pathStart)));
+      } else {
+        result = HttpUtil.escapeUrl(HttpUtil.fileBase() + HttpUtil.normalizePath(value));
+      }
+    }
+    return asImage ? HttpUtil.withImageContentType(result) : result;
+  }
+
+  /**
+   * 兼容入口：保留原方法名，内部委托给 mediaUrl（按图片处理）
+   */
+  static processImageUrl(url: string): string {
+    return HttpUtil.mediaUrl(url, true);
+  }
+
+  /** 去掉配置地址末尾的斜杠 */
+  private static fileBase(): string {
+    let base: string = HttpUtil.imageBaseUrl;
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    return base;
+  }
+
+  /** 合并路径中的重复斜杠，并确保以 / 开头 */
+  private static normalizePath(path: string): string {
+    if (!path) {
+      return '/';
+    }
+    const value: string = path.startsWith('/') ? path : '/' + path;
+    return value.replace(/\/{2,}/g, '/');
+  }
+
+  /** 是否疑似图片：非音视频扩展名即视为图片 */
+  private static looksLikeImage(url: string): boolean {
+    if (!url) {
+      return false;
+    }
+    const lower: string = url.toLowerCase();
+    const media: RegExp = /\.(mp3|m4a|aac|wav|flac|ogg|mp4|mov|avi|webm)(\?|$)/;
+    return !media.test(lower);
+  }
+
+  /** 给图片地址追加 MinIO Content-Type 覆写参数（已带则跳过） */
+  private static withImageContentType(url: string): string {
+    if (!HttpUtil.looksLikeImage(url)) {
       return url;
     }
-    const cleanPath = url.startsWith('/') ? url : '/' + url;
-    return HttpUtil.imageBaseUrl + cleanPath;
+    if (url.indexOf('response-content-type=') !== -1) {
+      return url;
+    }
+    return url + (url.indexOf('?') === -1 ? '?' : '&') + 'response-content-type=image/jpeg';
+  }
+
+  /**
+   * 最小转义：只处理会破坏 URL 结构的字符。
+   * 注意不要整体 encodeURI —— 那样会把已编码的 % 变成 %25 导致 404。
+   */
+  private static escapeUrl(url: string): string {
+    if (!url) {
+      return url;
+    }
+    return url
+      .replace(/ /g, '%20')
+      .replace(/"/g, '%22')
+      .replace(/</g, '%3C')
+      .replace(/>/g, '%3E')
+      .replace(/`/g, '%60')
+      .replace(/\|/g, '%7C')
+      .replace(/\^/g, '%5E')
+      .replace(/\{/g, '%7B')
+      .replace(/\}/g, '%7D')
+      .replace(/\[/g, '%5B')
+      .replace(/\]/g, '%5D');
+  }
+
+  /** 地址是否已指向配置的媒体服务 */
+  private static isUnderFileBase(url: string): boolean {
+    const base: string = HttpUtil.fileBase();
+    return url === base || url.indexOf(base + '/') === 0;
   }
 
   private static pushParam(parts: string[], key: string, value?: string): void {

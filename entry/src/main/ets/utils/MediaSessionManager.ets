@@ -10,6 +10,7 @@ import { avSession } from '@kit.AVSessionKit';
 import { Want, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { AppContext } from './AppContext';
 import { SafeUtil } from './SafeUtil';
+import { HttpUtil } from './HttpUtil';
 import { PlayMode, PlayerState, TrackModel } from '../types/common';
 
 /** 与 AppScope/app.json5 保持一致，用于通知栏点击唤起 */
@@ -192,7 +193,7 @@ export class MediaSessionManager {
           albumTitle: track.album,
           // 时长字段在会话中为毫秒
           duration: track.duration,
-          mediaImage: SafeUtil.hasText(track.cover) ? track.cover : undefined
+          mediaImage: SafeUtil.hasText(track.cover) ? HttpUtil.mediaUrl(track.cover, true) : undefined
         };
         const item: avSession.AVQueueItem = {
           itemId: i,
@@ -225,7 +226,7 @@ export class MediaSessionManager {
         artist: track.artist,
         album: track.album,
         duration: track.duration,
-        mediaImage: SafeUtil.hasText(track.cover) ? track.cover : undefined
+        mediaImage: SafeUtil.hasText(track.cover) ? HttpUtil.mediaUrl(track.cover, true) : undefined
       };
       await this.session.setAVMetadata(metadata);
       await this.updatePlaybackState();
