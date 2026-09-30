@@ -244,6 +244,7 @@ struct SearchPage {
               this.keyword = '';
               this.searched = false;
             })
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
         }
       }
       .layoutWeight(1)
@@ -256,6 +257,7 @@ struct SearchPage {
         .fontColor([ThemeUtil.getColor('textPrimary')])
         .padding({ left: ThemeUtil.getSpacing('md') })
         .onClick(() => NavUtil.back())
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
     }
     .width('100%')
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
@@ -276,6 +278,7 @@ struct SearchPage {
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('textHint'))
               .onClick(() => this.clearHistory())
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
           .width('100%')
           .padding({ bottom: ThemeUtil.getSpacing('sm') })
@@ -290,6 +293,7 @@ struct SearchPage {
                 .borderRadius(ThemeUtil.getBorderRadius('full'))
                 .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
                 .onClick(() => this.searchKeyword(word))
+                .clickEffect({ level: ClickEffectLevel.LIGHT })
             }, (word: string) => word)
           }
           .width('100%')
@@ -320,6 +324,7 @@ struct SearchPage {
             .borderRadius(ThemeUtil.getBorderRadius('full'))
             .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
             .onClick(() => this.searchKeyword(word))
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
           }, (word: string) => word)
         }
         .width('100%')
@@ -353,6 +358,7 @@ struct SearchPage {
         .height(46)
         .justifyContent(FlexAlign.Center)
         .onClick(() => this.activeTab = index)
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }, (label: string) => label)
     }
     .width('100%')
@@ -461,6 +467,7 @@ struct SearchPage {
             .height(72)
             .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
             .onClick(() => NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId }))
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
         }, (artist: Artist) => artist.artistId.toString())
       }
@@ -503,6 +510,7 @@ struct SearchPage {
             .height(76)
             .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
             .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
         }, (playlist: Playlist) => playlist.playlistId.toString())
       }

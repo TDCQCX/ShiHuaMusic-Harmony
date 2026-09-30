@@ -91,6 +91,8 @@ export class Motion {
   static readonly PAGE: number = 280;
   /** 列表逐项入场间隔 */
   static readonly STAGGER: number = 36;
+  /** 高频律动帧（频谱 / 唱片旋转插值） */
+  static readonly PULSE: number = 90;
 }
 
 /** 布局常量 */

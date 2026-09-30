@@ -274,6 +274,7 @@ struct UserEditPage {
           .width('100%')
           .padding({ top: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('lg') })
           .onClick(() => this.pickAvatar())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
           Column() {
             this.input('用户名', '4-16 位字母、数字、_ 或 -', this.username, InputType.Normal, (value: string) => {

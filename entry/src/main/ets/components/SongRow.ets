@@ -26,6 +26,8 @@ export struct SongRow {
   private enterTimer: number = -1;
 
   aboutToAppear(): void {
+    // 显式 animateTo：既完成错峰入场，又不在行节点上留下隐式动画上下文，
+    // 从而与 .clickEffect 的弹簧按压效果互不干扰。
     this.enterTimer = setTimeout(() => {
       this.enterTimer = -1;
       this.getUIContext().animateTo({ duration: Motion.NORMAL, curve: Curve.EaseOut }, () => {
@@ -128,11 +130,11 @@ export struct SongRow {
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('sm') })
     .opacity(this.entered ? 1 : 0)
     .translate({ y: this.entered ? 0 : 14 })
-    .animation({ duration: Motion.NORMAL, curve: Curve.EaseOut })
     .onClick(() => {
       if (this.onPlay) {
         this.onPlay(this.song, this.index);
       }
     })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 }

@@ -302,6 +302,7 @@ struct PlaylistDetailPage {
             .backgroundColor(ThemeUtil.getColor('primary'))
             .borderRadius(ThemeUtil.getBorderRadius('full'))
             .onClick(() => this.playAll())
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
 
             Row({ space: 5 }) {
               Image(this.isCollected() ? $r('app.media.like_active') : $r('app.media.like'))
@@ -316,6 +317,7 @@ struct PlaylistDetailPage {
             .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
             .borderRadius(ThemeUtil.getBorderRadius('full'))
             .onClick(() => this.toggleCollect())
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
           .margin({ top: ThemeUtil.getSpacing('md') })
         }
@@ -363,6 +365,7 @@ struct PlaylistDetailPage {
         .height(48)
         .justifyContent(FlexAlign.Center)
         .onClick(() => this.activeTab = index)
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }, (label: string) => label)
     }
     .width('100%')
@@ -432,6 +435,7 @@ struct PlaylistDetailPage {
               .fontColor(ThemeUtil.getColor('textHint'))
           }
           .onClick(() => this.toggleCommentLike(comment))
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
         }
         .width('100%')
         .margin({ top: 6 })

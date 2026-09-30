@@ -330,6 +330,7 @@ struct PlayDetailPage {
       .width(238)
       .height(238)
       .rotate({ angle: this.rotateAngle })
+      .animation({ duration: Motion.PULSE, curve: Curve.Linear })
 
       Text(this.currentTrack !== null ? this.currentTrack.title : '')
         .fontSize(ThemeUtil.getFontSize('xl'))
@@ -372,6 +373,8 @@ struct PlayDetailPage {
     .width('100%')
     .alignItems(HorizontalAlign.Center)
     .onClick(() => this.toggleLyricView())
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseIn }))
   }
 
   /**
@@ -399,6 +402,7 @@ struct PlayDetailPage {
             .fontColor(ThemeUtil.getColor('textSecondary'))
         }
         .onClick(() => this.toggleLyricView())
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
       .width('100%')
       .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
@@ -446,6 +450,7 @@ struct PlayDetailPage {
     }
     .width('100%')
     .layoutWeight(1)
+    .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseOut }))
   }
 
   /** 歌词列表上下留白高度：约为可视区一半，用于首尾居中 */
@@ -464,7 +469,7 @@ struct PlayDetailPage {
             .borderRadius(2)
             .backgroundColor(ThemeUtil.getColor('primary'))
             .opacity(0.35 + 0.55 * (1 - Math.abs(index - 11.5) / 11.5))
-            .animation({ duration: 90, curve: Curve.Linear })
+            .animation({ duration: Motion.PULSE, curve: Curve.Linear })
         }, (index: number) => index.toString())
     }
     .width('100%')
@@ -518,6 +523,7 @@ struct PlayDetailPage {
           .fontColor([ThemeUtil.getColor('textSecondary')])
           .padding(8)
           .onClick(() => this.audioManager.setPlayMode(AudioManager.nextMode(this.playMode)))
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         Blank()
 
@@ -526,18 +532,21 @@ struct PlayDetailPage {
           .fontColor([ThemeUtil.getColor('textPrimary')])
           .padding(8)
           .onClick(() => this.audioManager.previous())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_circle_fill') : $r('sys.symbol.play_circle_fill'))
           .fontSize(64)
           .fontColor([ThemeUtil.getColor('primary')])
           .margin({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
           .onClick(() => this.audioManager.togglePlayPause())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         SymbolGlyph($r('sys.symbol.fast_forward'))
           .fontSize(34)
           .fontColor([ThemeUtil.getColor('textPrimary')])
           .padding(8)
           .onClick(() => this.audioManager.next())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         Blank()
 
@@ -546,6 +555,7 @@ struct PlayDetailPage {
           .fontColor([this.likeStatus === 1 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textSecondary')])
           .padding(8)
           .onClick(() => this.toggleLike())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
       .width('100%')
       .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
@@ -566,6 +576,7 @@ struct PlayDetailPage {
             NavUtil.push('pages/PlayDetail/SongCommentPage', { songId: Number(this.currentTrack.id) });
           }
         })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)

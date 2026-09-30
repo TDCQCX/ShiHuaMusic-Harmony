@@ -270,6 +270,7 @@ struct SongCommentPage {
                     }
                     .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                     .onClick(() => this.like(comment))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT })
                     .gesture(LongPressGesture().onAction(() => this.showCommentActions(comment)))
                   }
                   .width('100%')

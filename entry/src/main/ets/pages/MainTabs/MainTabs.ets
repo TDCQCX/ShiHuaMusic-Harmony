@@ -113,6 +113,9 @@ struct MainTabs {
                 .borderRadius(ThemeUtil.getBorderRadius('full'))
                 .backgroundColor(ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.12))
                 .animation({ duration: Motion.NORMAL, curve: Curve.EaseInOut })
+                .transition(TransitionEffect.scale({ x: 0.72, y: 0.72 })
+                  .combine(TransitionEffect.OPACITY)
+                  .animation({ duration: Motion.NORMAL, curve: Curve.EaseOut }))
             }
             Image(this.currentTab === index ? item.activeIcon : item.icon)
               .width(23)
@@ -135,6 +138,7 @@ struct MainTabs {
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .onClick(() => this.switchTab(index))
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }, (item: TabItem, index: number) => index.toString())
     }
     .width('100%')

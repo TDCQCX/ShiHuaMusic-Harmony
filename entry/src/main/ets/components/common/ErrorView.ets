@@ -1,7 +1,7 @@
 /**
  * 错误视图：图标 + 原因 + 重试
  */
-import { ThemeUtil } from '../../utils/ThemeUtil';
+import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
 
 @Component
 export struct ErrorView {
@@ -56,5 +56,8 @@ export struct ErrorView {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .transition(TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: 12 }))
+      .animation({ duration: Motion.SLOW, curve: Curve.EaseOut }))
   }
 }

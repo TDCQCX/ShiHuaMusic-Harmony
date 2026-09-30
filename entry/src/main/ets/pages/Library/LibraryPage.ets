@@ -388,6 +388,7 @@ export struct LibraryPage {
               this.keyword = '';
               this.onSearch();
             })
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
         }
       }
       .layoutWeight(1)
@@ -403,6 +404,7 @@ export struct LibraryPage {
         .objectFit(ImageFit.Cover)
         .backgroundColor(ThemeUtil.getColor('surface'))
         .onClick(() => TabManager.setTab(2))
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
     }
     .width('100%')
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
@@ -459,6 +461,7 @@ export struct LibraryPage {
     .borderRadius(ThemeUtil.getBorderRadius('lg'))
     .shadow(ThemeUtil.elevation(1))
     .onClick(() => NavUtil.push('pages/Rank/RankPage', { rankType: rankType }))
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder
@@ -486,7 +489,8 @@ export struct LibraryPage {
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
     .backgroundColor(ThemeUtil.getColor('surface'))
     .onClick(() => this.filterCollapsed = false)
-    .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseOut }))
   }
 
   @Builder
@@ -503,7 +507,7 @@ export struct LibraryPage {
     }
     .width('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
-    .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+    .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseOut }))
   }
 
   @Builder

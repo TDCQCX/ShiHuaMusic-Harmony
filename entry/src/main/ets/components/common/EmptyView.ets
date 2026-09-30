@@ -1,7 +1,7 @@
 /**
  * 空状态视图：图标 + 说明 + 可选操作
  */
-import { ThemeUtil } from '../../utils/ThemeUtil';
+import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
 
 @Component
 export struct EmptyView {
@@ -58,5 +58,8 @@ export struct EmptyView {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .transition(TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: 12 }))
+      .animation({ duration: Motion.SLOW, curve: Curve.EaseOut }))
   }
 }

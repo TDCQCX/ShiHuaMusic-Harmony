@@ -13,7 +13,7 @@ export struct LoadingView {
   aboutToAppear(): void {
     this.timerId = setInterval(() => {
       this.phase = (this.phase + 1) % 3;
-    }, 260);
+    }, Motion.NORMAL);
   }
 
   aboutToDisappear(): void {

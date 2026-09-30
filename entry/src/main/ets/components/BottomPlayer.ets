@@ -198,12 +198,15 @@ export struct BottomPlayer {
         .borderRadius(ThemeUtil.getBorderRadius('full'))
         .objectFit(ImageFit.Cover)
         .rotate({ angle: this.rotateAngle })
+        .animation({ duration: Motion.PULSE, curve: Curve.Linear })
     }
     .width(64)
     .height(64)
     .onClick(() => {
       this.collapsed = false;
     })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseOut }))
   }
 
   @Builder
@@ -269,6 +272,7 @@ export struct BottomPlayer {
             NavUtil.push('pages/PlayDetail/PlayDetailPage');
           }
         })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         if (this.currentTrack !== null) {
           Row({ space: 2 }) {
@@ -346,6 +350,7 @@ export struct BottomPlayer {
             this.audioManager.clearTrackList();
             this.showPlaylist = false;
           })
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
         Image($r('app.media.close'))
           .width(20)
@@ -354,6 +359,7 @@ export struct BottomPlayer {
           .onClick(() => {
             this.showPlaylist = false;
           })
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
       .width('100%')
       .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('sm'), top: ThemeUtil.getSpacing('md') })
@@ -418,6 +424,7 @@ export struct BottomPlayer {
               .height(60)
               .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
               .onClick(() => this.audioManager.play(index))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (track: TrackModel) => track.id)
         }
@@ -443,6 +450,7 @@ export struct BottomPlayer {
         .backgroundColor(ThemeUtil.getColor('surface'))
         .borderRadius(ThemeUtil.getBorderRadius('lg'))
         .shadow(ThemeUtil.elevation(2))
+        .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseOut }))
       }
     }
     .width(this.collapsed && this.currentTrack !== null ? 64 : '100%')

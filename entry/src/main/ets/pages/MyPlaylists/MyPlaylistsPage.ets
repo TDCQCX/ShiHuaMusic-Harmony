@@ -111,6 +111,7 @@ struct MyPlaylistsPage {
           .height(48)
           .justifyContent(FlexAlign.Center)
           .onClick(() => this.switchTab(index))
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
         }, (label: string) => label)
       }
       .width('100%')
@@ -152,6 +153,7 @@ struct MyPlaylistsPage {
               .height(80)
               .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
               .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (playlist: Playlist) => playlist.playlistId.toString())
         }

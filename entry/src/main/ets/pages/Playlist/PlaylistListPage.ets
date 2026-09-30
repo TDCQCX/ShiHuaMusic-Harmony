@@ -122,6 +122,7 @@ struct PlaylistListPage {
               this.keyword = '';
               this.load(true);
             })
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
         }
       }
       .width('100%')
@@ -150,6 +151,7 @@ struct PlaylistListPage {
           .height(48)
           .justifyContent(FlexAlign.Center)
           .onClick(() => this.switchTab(index))
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
         }, (label: string) => label)
       }
       .width('100%')
@@ -202,6 +204,7 @@ struct PlaylistListPage {
               }
               .width('100%')
               .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (playlist: Playlist) => playlist.playlistId.toString())
         }

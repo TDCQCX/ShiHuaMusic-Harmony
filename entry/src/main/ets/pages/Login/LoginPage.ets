@@ -188,11 +188,13 @@ struct LoginPage {
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('textSecondary'))
               .onClick(() => NavUtil.push('pages/User/ResetPasswordPage'))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             Blank()
             Text('注册新账号')
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('primary'))
               .onClick(() => NavUtil.push('pages/Register/RegisterPage'))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
           .width('100%')
           .margin({ top: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('xl') })
@@ -221,6 +223,7 @@ struct NavBarSlot {
         .fontColor([ThemeUtil.getColor('textPrimary')])
         .padding(6)
         .onClick(() => NavUtil.back())
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       Blank()
     }
     .width('100%')

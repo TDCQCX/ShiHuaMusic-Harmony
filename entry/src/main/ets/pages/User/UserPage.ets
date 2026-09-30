@@ -4,7 +4,7 @@
  * 结构：用户信息卡 + 内容入口（最近播放 / 我的歌单 / 我的喜欢）
  *      + 偏好设置（主题 / 服务器）+ 意见反馈 + 退出登录
  */
-import { ThemeUtil, ThemeType, Layout } from '../../utils/ThemeUtil';
+import { ThemeUtil, ThemeType, Layout, Motion } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
@@ -29,6 +29,8 @@ export struct UserPage {
   @State showThemeDialog: boolean = false;
   @State showServerDialog: boolean = false;
   @State currentTheme: ThemeType = ThemeType.AUTO;
+  /** 自绘弹窗进出场：false=收起，true=展开 */
+  @State dialogShown: boolean = false;
 
   // 服务器配置表单
   @State serverUrl: string = '';
@@ -56,6 +58,7 @@ export struct UserPage {
   }
 
   aboutToDisappear(): void {
+    this.clearDialogTimer();
     TabManager.offTabChange(this.tabListener);
   }
 
@@ -85,6 +88,70 @@ export struct UserPage {
     return $r('app.media.default_avatar');
   }
 
+  private dialogTimer: number = -1;
+
+  /**
+   * 自绘弹窗入场：先以收起态挂载，下一帧再触发动画，
+   * 否则首帧就已是终态，看不到过渡。
+   */
+  private scheduleDialogEnter(): void {
+    this.clearDialogTimer();
+    this.dialogTimer = setTimeout(() => {
+      this.dialogTimer = -1;
+      this.getUIContext().animateTo({ duration: Motion.NORMAL, curve: Curve.EaseOut }, () => {
+        this.dialogShown = true;
+      });
+    }, 16);
+  }
+
+  private openThemeDialog(): void {
+    this.dialogShown = false;
+    this.showThemeDialog = true;
+    this.scheduleDialogEnter();
+  }
+
+  /** 关闭自绘弹窗：先退场，再卸载节点 */
+  private closeThemeDialog(): void {
+    this.getUIContext().animateTo({ duration: Motion.FAST, curve: Curve.EaseIn }, () => {
+      this.dialogShown = false;
+    });
+    this.clearDialogTimer();
+    this.dialogTimer = setTimeout(() => {
+      this.dialogTimer = -1;
+      this.showThemeDialog = false;
+    }, Motion.FAST);
+  }
+
+  private closeServerDialog(): void {
+    this.getUIContext().animateTo({ duration: Motion.FAST, curve: Curve.EaseIn }, () => {
+      this.dialogShown = false;
+    });
+    this.clearDialogTimer();
+    this.dialogTimer = setTimeout(() => {
+      this.dialogTimer = -1;
+      this.showServerDialog = false;
+    }, Motion.FAST);
+  }
+
+  private clearDialogTimer(): void {
+    if (this.dialogTimer !== -1) {
+      clearTimeout(this.dialogTimer);
+      this.dialogTimer = -1;
+    }
+  }
+
+  /** 选中主题：先播放退场，再落盘并关闭节点 */
+  private selectTheme(theme: ThemeType): void {
+    this.getUIContext().animateTo({ duration: Motion.FAST, curve: Curve.EaseIn }, () => {
+      this.dialogShown = false;
+    });
+    this.clearDialogTimer();
+    this.dialogTimer = setTimeout(() => {
+      this.dialogTimer = -1;
+      this.applyTheme(theme);
+    }, Motion.FAST);
+  }
+
   private async applyTheme(theme: ThemeType): Promise<void> {
     this.showThemeDialog = false;
     this.currentTheme = theme;
@@ -100,7 +167,9 @@ export struct UserPage {
     this.serverUrl = HttpUtil.getBaseUrl();
     this.imageUrl = HttpUtil.getImageBaseUrl();
     this.serverError = '';
+    this.dialogShown = false;
     this.showServerDialog = true;
+    this.scheduleDialogEnter();
   }
 
   private async saveServer(): Promise<void> {
@@ -115,7 +184,7 @@ export struct UserPage {
       return;
     }
     await HttpUtil.saveServerConfig(base, image.length > 0 ? image : base);
-    this.showServerDialog = false;
+    this.closeServerDialog();
     try {
       this.getUIContext().getPromptAction().showToast({ message: '服务器地址已更新', duration: 1600 });
     } catch (error) {
@@ -256,6 +325,7 @@ export struct UserPage {
         NavUtil.push('pages/Login/LoginPage');
       }
     })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder
@@ -275,7 +345,7 @@ export struct UserPage {
           this.divider()
           this.menuEntry($r('app.media.like'), '我的喜欢', () => this.requireLogin(() => NavUtil.push('pages/MyFavorites/MyFavoritesPage')))
         } else {
-          this.menuEntry($r('app.media.eye_open'), '主题设置', () => this.showThemeDialog = true, this.currentThemeLabel())
+          this.menuEntry($r('app.media.eye_open'), '主题设置', () => this.openThemeDialog(), this.currentThemeLabel())
           this.divider()
           this.menuEntry($r('app.media.download'), '服务器设置', () => this.openServerDialog(), HttpUtil.getBaseUrl().replace('http://', ''))
           this.divider()
@@ -326,6 +396,7 @@ export struct UserPage {
     .height(56)
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
     .onClick(() => onTap())
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder
@@ -387,7 +458,7 @@ export struct UserPage {
             : ThemeUtil.getColor('surfaceVariant'))
           .borderRadius(ThemeUtil.getBorderRadius('md'))
           .margin({ bottom: ThemeUtil.getSpacing('sm') })
-          .onClick(() => this.applyTheme(option.value))
+          .onClick(() => this.selectTheme(option.value))
         }, (option: ThemeOption) => option.value)
 
         Text('取消')
@@ -395,7 +466,7 @@ export struct UserPage {
           .fontColor(ThemeUtil.getColor('textHint'))
           .padding(ThemeUtil.getSpacing('sm'))
           .margin({ bottom: ThemeUtil.getSpacing('md') })
-          .onClick(() => this.showThemeDialog = false)
+          .onClick(() => this.closeThemeDialog())
       }
       .width('86%')
       .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
@@ -403,12 +474,17 @@ export struct UserPage {
       .borderRadius(ThemeUtil.getBorderRadius('xl'))
       .shadow(ThemeUtil.elevation(3))
       .alignItems(HorizontalAlign.Center)
+      .scale({ x: this.dialogShown ? 1 : 0.92, y: this.dialogShown ? 1 : 0.92 })
+      .translate({ y: this.dialogShown ? 0 : 16 })
+      .animation({ duration: Motion.NORMAL, curve: Curve.EaseOut })
     }
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('overlay'))
+    .opacity(this.dialogShown ? 1 : 0)
     .justifyContent(FlexAlign.Center)
-    .onClick(() => this.showThemeDialog = false)
+    .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+    .onClick(() => this.closeThemeDialog())
   }
 
   @Builder
@@ -450,7 +526,7 @@ export struct UserPage {
             .fontColor(ThemeUtil.getColor('textSecondary'))
             .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
             .borderRadius(ThemeUtil.getBorderRadius('full'))
-            .onClick(() => this.showServerDialog = false)
+            .onClick(() => this.closeServerDialog())
           Button('保存')
             .layoutWeight(1)
             .height(44)
@@ -469,11 +545,17 @@ export struct UserPage {
       .borderRadius(ThemeUtil.getBorderRadius('xl'))
       .shadow(ThemeUtil.elevation(3))
       .alignItems(HorizontalAlign.Center)
+      .scale({ x: this.dialogShown ? 1 : 0.92, y: this.dialogShown ? 1 : 0.92 })
+      .translate({ y: this.dialogShown ? 0 : 16 })
+      .animation({ duration: Motion.NORMAL, curve: Curve.EaseOut })
     }
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('overlay'))
+    .opacity(this.dialogShown ? 1 : 0)
     .justifyContent(FlexAlign.Center)
+    .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+    .onClick(() => this.closeServerDialog())
   }
 
   @Builder

@@ -24,6 +24,7 @@ export struct NavBar {
           .padding(6)
           .margin({ left: -6 })
           .onClick(() => NavUtil.back())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
 
       if (this.titleAlign === 0) {

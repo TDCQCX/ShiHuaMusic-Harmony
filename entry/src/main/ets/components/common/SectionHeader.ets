@@ -43,6 +43,7 @@ export struct SectionHeader {
             this.onAction();
           }
         })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
       }
     }
     .width('100%')

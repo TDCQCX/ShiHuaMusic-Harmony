@@ -133,6 +133,7 @@ struct ArtistListPage {
               this.keyword = '';
               this.onFilterChange();
             })
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
         }
       }
       .width('100%')
@@ -172,6 +173,7 @@ struct ArtistListPage {
               }
               .width('100%')
               .onClick(() => NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId }))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (artist: Artist) => artist.artistId.toString())
         }

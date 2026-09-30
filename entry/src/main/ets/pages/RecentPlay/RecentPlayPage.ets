@@ -140,6 +140,7 @@ struct RecentPlayPage {
               .height(68)
               .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('sm') })
               .onClick(() => this.play(index))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (track: TrackModel) => track.id)
         }
@@ -156,6 +157,7 @@ struct RecentPlayPage {
           .padding(ThemeUtil.getSpacing('sm'))
           .visibility(this.tracks.length > 0 ? Visibility.Visible : Visibility.None)
           .onClick(() => this.confirmClear())
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
         Blank()
       }
       .width('100%')

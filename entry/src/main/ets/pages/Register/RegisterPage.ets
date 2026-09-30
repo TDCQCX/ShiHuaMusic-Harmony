@@ -232,6 +232,7 @@ struct RegisterPage {
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('primary'))
               .onClick(() => NavUtil.replace('pages/Login/LoginPage'))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
           }
           .width('100%')
           .justifyContent(FlexAlign.Center)

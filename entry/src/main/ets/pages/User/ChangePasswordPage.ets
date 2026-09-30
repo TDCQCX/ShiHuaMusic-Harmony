@@ -138,6 +138,7 @@ struct ChangePasswordPage {
             .width('100%')
             .margin({ bottom: ThemeUtil.getSpacing('xl') })
             .onClick(() => NavUtil.push('pages/User/ResetPasswordPage'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
 
           this.input('原密码', '请输入当前登录密码', this.oldPassword, InputType.Password, (value: string) => {
             this.oldPassword = value;

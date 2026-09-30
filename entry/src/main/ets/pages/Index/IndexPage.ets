@@ -214,6 +214,7 @@ export struct IndexPage {
     .backgroundColor(ThemeUtil.getColor('surface'))
     .shadow(ThemeUtil.elevation(1))
     .onClick(() => onTap())
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder
@@ -294,6 +295,7 @@ export struct IndexPage {
     .width(132)
     .alignItems(HorizontalAlign.Start)
     .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder
