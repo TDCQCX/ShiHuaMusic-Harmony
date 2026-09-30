@@ -32,6 +32,7 @@ import {
   ResetPasswordRequest,
   Song,
   SongDetail,
+  SongLyric,
   SongQuery,
   UpdateUserInfoRequest,
   UserPasswordRequest,
@@ -105,6 +106,14 @@ export class ApiService {
 
   static getSongDetail(id: number): Promise<ApiResult<SongDetail>> {
     return HttpUtil.get<SongDetail>('/song/getSongDetail/' + id.toString());
+  }
+
+  /**
+   * 获取歌曲歌词（匿名可访问，响应比 getSongDetail 更小）
+   * 额外提供 synced / lineCount / hasLyric 字段
+   */
+  static getSongLyric(songId: number): Promise<ApiResult<SongLyric>> {
+    return HttpUtil.get<SongLyric>('/song/getSongLyric/' + songId.toString());
   }
 
   /** 后端 DTO 字段为 artistName（不是 name） */

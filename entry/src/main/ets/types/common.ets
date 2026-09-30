@@ -59,6 +59,36 @@ export interface SongDetail {
   comments: Comment[];
 }
 
+/**
+ * 歌曲歌词（对应 SongLyricVO，接口 /song/getSongLyric/{id}）
+ * lyric 为原始 LRC 文本，时间标签的解析交给 LrcParser
+ */
+export interface SongLyric {
+  songId: number;
+  songName: string;
+  artistName: string;
+  album: string;
+  /** 固定为 lrc */
+  format: string;
+  /** 是否带时间轴（true 才能做逐行同步滚动） */
+  synced: boolean;
+  /** 有效行数（不含元信息行） */
+  lineCount: number;
+  /** 原始 LRC 文本；未收录时为 null */
+  lyric: string | null;
+  /** 是否已收录歌词 */
+  hasLyric: boolean;
+}
+
+/**
+ * 解析后的歌词行
+ * time 单位毫秒（与 AudioManager 口径一致）；time < 0 表示该行无时间标签
+ */
+export interface LrcLine {
+  time: number;
+  text: string;
+}
+
 /** 歌单（对应 PlaylistVO） */
 export interface Playlist {
   playlistId: number;

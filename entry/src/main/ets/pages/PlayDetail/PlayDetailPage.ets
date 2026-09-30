@@ -11,7 +11,8 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { FormatUtil } from '../../utils/FormatUtil';
-import { PlayMode, TrackModel } from '../../types/common';
+import { LrcLine, PlayMode, SongLyric, TrackModel } from '../../types/common';
+import { LrcParser } from '../../utils/LrcParser';
 import { NavBar } from '../../components/common/NavBar';
 import { LoadingView } from '../../components/common/LoadingView';
 
@@ -34,8 +35,18 @@ struct PlayDetailPage {
   @State spectrumTick: number = 0;
   @State dragging: boolean = false;
   @State dragValue: number = 0;
+  /** 唱片 / 歌词 双视图切换（点击黑胶唱片切换，与小程序端交互一致） */
+  @State showLyric: boolean = false;
+  @State lyricLines: LrcLine[] = [];
+  @State lyricLoading: boolean = false;
+  /** 当前高亮行下标；-1 表示未定位到（未到第一句或无时间轴） */
+  @State currentLyricIndex: number = -1;
+  /** 是否有时间轴：无时间轴时按纯文本滚动，不做高亮 */
+  @State lyricSynced: boolean = false;
 
   private audioManager: AudioManager = AudioManager.getInstance();
+  /** 歌词列表滚动控制器：用于让当前行居中 */
+  private lyricScroller: Scroller = new Scroller();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
   private rotateTimer: number = -1;
   private spectrumTimer: number = -1;
@@ -56,6 +67,10 @@ struct PlayDetailPage {
     if (!this.dragging) {
       this.progress = currentTime;
     }
+    // 按毫秒定位当前歌词行；仅在无时间轴时跳过，避免纯文本歌词被误标
+    if (this.lyricSynced && this.lyricLines.length > 0) {
+      this.updateLyricIndex(currentTime);
+    }
   };
 
   private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
@@ -63,6 +78,8 @@ struct PlayDetailPage {
     this.likeStatus = track.likeStatus;
     this.barSeed = this.seedOf(track.id);
     this.progress = 0;
+    // 切歌后重新拉取歌词并复位高亮
+    this.loadLyric(track.id);
   };
 
   private modeListener: (mode: PlayMode) => void = (mode: PlayMode) => {
@@ -81,6 +98,7 @@ struct PlayDetailPage {
       this.barSeed = this.seedOf(track.id);
       this.duration = this.audioManager.getDuration();
       this.progress = this.audioManager.getCurrentTime();
+      this.loadLyric(track.id);
     }
     this.playMode = this.audioManager.getPlayMode();
     this.isPlaying = this.audioManager.isPlaying();
@@ -97,6 +115,65 @@ struct PlayDetailPage {
     this.audioManager.offPlayMode(this.modeListener);
     this.stopRotation();
     this.stopSpectrum();
+  }
+
+  /**
+   * 加载并解析歌词。
+   * 使用专用接口 /song/getSongLyric（响应比 getSongDetail 更小，
+   * 且额外提供 synced / hasLyric），失败时静默降级为「暂无歌词」。
+   */
+  private async loadLyric(songId: string): Promise<void> {
+    this.lyricLoading = true;
+    this.lyricLines = [];
+    this.currentLyricIndex = -1;
+    this.lyricSynced = false;
+    try {
+      const result = await ApiService.getSongLyric(Number(songId));
+      const detail: SongLyric | undefined = result.data;
+      if (result.code === 0 && detail !== undefined && detail !== null) {
+        const lines: LrcLine[] = LrcParser.parse(detail.lyric);
+        this.lyricLines = lines;
+        // 以实际解析结果为准判断是否可同步（后端 synced 与文本内容应一致）
+        this.lyricSynced = detail.synced === true && LrcParser.isSynced(lines);
+        if (this.lyricSynced) {
+          this.updateLyricIndex(this.audioManager.getCurrentTime());
+        }
+      }
+    } catch (error) {
+      // 歌词属于增强内容，加载失败不影响播放，仅记录日志
+      console.error('加载歌词失败: ' + JSON.stringify(error));
+    } finally {
+      this.lyricLoading = false;
+    }
+  }
+
+  /**
+   * 根据播放位置更新当前行并滚动居中。
+   * 只在行号真正变化时触发滚动，避免 timeUpdate 高频调用导致抖动。
+   */
+  private updateLyricIndex(positionMs: number): void {
+    const index: number = LrcParser.findIndex(this.lyricLines, positionMs);
+    if (index === this.currentLyricIndex) {
+      return;
+    }
+    this.currentLyricIndex = index;
+    if (index >= 0) {
+      // smooth: true 让滚动跟随音乐平滑移动
+      this.lyricScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
+    }
+  }
+
+  private toggleLyricView(): void {
+    this.showLyric = !this.showLyric;
+    // 歌词列表在切换到歌词视图后才真正渲染，此前 scrollToIndex 无效，
+    // 因此切入时补一次定位，避免停在顶部。
+    if (this.showLyric && this.lyricSynced && this.lyricLines.length > 0) {
+      const index: number = LrcParser.findIndex(this.lyricLines, this.audioManager.getCurrentTime());
+      this.currentLyricIndex = index;
+      if (index >= 0) {
+        this.lyricScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
+      }
+    }
   }
 
   private startRotation(): void {
@@ -208,7 +285,11 @@ struct PlayDetailPage {
           .layoutWeight(1)
       } else {
         Column() {
-          this.buildDisc()
+          if (this.showLyric) {
+            this.buildLyricPanel()
+          } else {
+            this.buildDisc()
+          }
           this.buildSpectrum()
         }
         .layoutWeight(1)
@@ -273,9 +354,103 @@ struct PlayDetailPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .margin({ top: 4 })
       }
+
+      // 切换提示：点击唱片切换到歌词
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.text_alignleft'))
+          .fontSize(13)
+          .fontColor([ThemeUtil.getColor('primary')])
+        Text('歌词')
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('primary'))
+      }
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 6, bottom: 6 })
+      .backgroundColor(ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.10))
+      .borderRadius(ThemeUtil.getBorderRadius('full'))
+      .margin({ top: ThemeUtil.getSpacing('md') })
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
+    .onClick(() => this.toggleLyricView())
+  }
+
+  /**
+   * 歌词面板
+   * - 有同步歌词：当前行 primary 高亮并居中，其余行 textSecondary
+   * - 无时间轴：按纯文本滚动，不加高亮
+   * - 无歌词 / 解析为空：提示「这首歌暂无歌词」
+   */
+  @Builder
+  private buildLyricPanel() {
+    Column() {
+      // 顶部标题行：与唱片区高度对齐，并提供返回唱片的入口
+      Row() {
+        Text('歌词')
+          .fontSize(ThemeUtil.getFontSize('md'))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeUtil.getColor('textPrimary'))
+        Blank()
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.music_note_list'))
+            .fontSize(13)
+            .fontColor([ThemeUtil.getColor('textSecondary')])
+          Text('唱片')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textSecondary'))
+        }
+        .onClick(() => this.toggleLyricView())
+      }
+      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
+
+      if (this.lyricLines.length === 0) {
+        Column() {
+          Text(this.lyricLoading ? '歌词加载中…' : '这首歌暂无歌词')
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ scroller: this.lyricScroller }) {
+          // 首尾留白：保证第一句与最后一句也能滚动到居中位置
+          ListItem() {
+            Row().height(this.lyricPaddingHeight())
+          }
+          ForEach(this.lyricLines, (line: LrcLine, index: number) => {
+            ListItem() {
+              Text(line.text.length > 0 ? line.text : '♪')
+                .fontSize(this.lyricSynced && index === this.currentLyricIndex
+                  ? ThemeUtil.getFontSize('md') : ThemeUtil.getFontSize('sm'))
+                .fontWeight(this.lyricSynced && index === this.currentLyricIndex
+                  ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.lyricSynced && index === this.currentLyricIndex
+                  ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
+                .opacity(this.lyricSynced && index === this.currentLyricIndex ? 1 : 0.72)
+                .textAlign(TextAlign.Center)
+                .width('100%')
+                .padding({ top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
+                .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+            }
+          }, (line: LrcLine, index: number) => index.toString())
+          ListItem() {
+            Row().height(this.lyricPaddingHeight())
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+        .cachedCount(8)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  /** 歌词列表上下留白高度：约为可视区一半，用于首尾居中 */
+  private lyricPaddingHeight(): number {
+    return 120;
   }
 
   @Builder
