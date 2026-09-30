@@ -281,6 +281,8 @@ export struct UserPage {
           this.divider()
           this.menuEntry($r('app.media.comment'), '意见反馈', () => NavUtil.push('pages/User/FeedbackPage'))
           this.divider()
+          this.menuEntry($r('app.media.lock'), '修改密码', () => this.requireLogin(() => NavUtil.push('pages/User/ChangePasswordPage')))
+          this.divider()
           this.menuEntry($r('app.media.lock'), '找回密码', () => NavUtil.push('pages/User/ResetPasswordPage'))
         }
       }

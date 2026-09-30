@@ -7,6 +7,7 @@
     "pages/User/ResetPasswordPage",
     "pages/User/UserEditPage",
     "pages/User/FeedbackPage",
+    "pages/User/ChangePasswordPage",
     "pages/Search/SearchPage",
     "pages/MyFavorites/MyFavoritesPage",
     "pages/MyPlaylists/MyPlaylistsPage",

@@ -145,6 +145,16 @@ export interface ResetPasswordRequest {
   repeatPassword: string;
 }
 
+/**
+ * 修改密码请求体（对应后端 UserPasswordDTO）
+ * 均要求 8-18 位、数字/字母/符号中任意两类组合
+ */
+export interface UserPasswordRequest {
+  oldPassword: string;
+  newPassword: string;
+  repeatPassword: string;
+}
+
 export interface UpdateUserInfoRequest {
   username: string;
   email: string;

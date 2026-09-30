@@ -181,13 +181,23 @@ export class HttpUtil {
       HttpUtil.handleUnauthorized();
       throw new Error('登录已过期，请重新登录');
     }
+    let result: ApiResult<T> | null = null;
+    if (body && body.length > 0) {
+      try {
+        result = JSON.parse(body) as ApiResult<T>;
+      } catch (error) {
+        result = null;
+      }
+    }
     if (statusCode < 200 || statusCode >= 300) {
+      // 部分接口的校验失败会返回 HTTP 400 + 标准 Result（例：修改密码的 @Pattern 校验），
+      // 这里优先透出后端 message，避免用户只看到「请求失败（HTTP 400）」。
+      if (result !== null && result.message && result.message.length > 0) {
+        throw new Error(result.message);
+      }
       throw new Error('请求失败（HTTP ' + statusCode.toString() + '）');
     }
-    let result: ApiResult<T>;
-    try {
-      result = JSON.parse(body) as ApiResult<T>;
-    } catch (error) {
+    if (result === null) {
       throw new Error('服务端返回数据格式异常');
     }
     if (result.code === 401) {
@@ -394,6 +404,33 @@ export class HttpUtil {
   /**
    * 错误文案归一化：面向用户，不暴露底层堆栈
    */
+  /**
+   * 去掉服务端参数校验消息里的 Java 字段名前缀。
+   *
+   * 后端 BindingResult 产生的文案形如
+   *   "oldPassword: 密码格式不正确; newPassword: 密码格式不正确"
+   * 其中字段名对用户没有意义，这里仅保留中文说明，避免界面出现英文字段名。
+   * 若清洗后为空则原样返回，确保不会因规则不匹配而丢消息。
+   */
+  private static normalizeServerMessage(message: string): string {
+    const fieldPrefix: RegExp = /(^|;\s*)[A-Za-z][A-Za-z0-9_]*:\s*/g;
+    const stripped: string = message.replace(fieldPrefix, '$1').trim();
+    if (stripped.length === 0) {
+      return message;
+    }
+    // 同一句提示可能因多个字段重复（如 newPassword / repeatPassword 规则相同），去重后再展示
+    const parts: string[] = stripped.split(';');
+    const unique: string[] = [];
+    parts.forEach((part: string) => {
+      const item: string = part.trim();
+      if (item.length > 0 && !unique.includes(item)) {
+        unique.push(item);
+      }
+    });
+    const cleaned: string = unique.join('; ');
+    return cleaned.length > 0 ? cleaned : message;
+  }
+
   private static getErrorMessage(error: BusinessError | Error): string {
     if (error instanceof Error) {
       const message: string = error.message ?? '';
@@ -404,7 +441,7 @@ export class HttpUtil {
         return '服务端返回数据格式异常';
       }
       if (message.length > 0 && message.length < 60 && !message.includes('BusinessError')) {
-        return message;
+        return HttpUtil.normalizeServerMessage(message);
       }
     }
     const code: number = (error as BusinessError).code ?? -1;

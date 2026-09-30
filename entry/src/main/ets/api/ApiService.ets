@@ -34,6 +34,7 @@ import {
   SongDetail,
   SongQuery,
   UpdateUserInfoRequest,
+  UserPasswordRequest,
   UserInfo
 } from '../types/common';
 
@@ -68,6 +69,14 @@ export class ApiService {
 
   static updateUserInfo(data: UpdateUserInfoRequest): Promise<ApiResult<object>> {
     return HttpUtil.put<object>('/user/updateUserInfo', data);
+  }
+
+  /**
+   * 修改密码（后端 @PatchMapping，走 rcp 发送真实 PATCH）
+   * 注意：后端该接口直接使用请求头原值作为 token，必须发送裸 token。
+   */
+  static updateUserPassword(data: UserPasswordRequest): Promise<ApiResult<object>> {
+    return HttpUtil.patch<object>('/user/updateUserPassword', data);
   }
 
   static deleteAccount(): Promise<ApiResult<object>> {
