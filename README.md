@@ -100,8 +100,8 @@ hvigorw assembleHap --mode module -p product=default --no-daemon
 
 ## 后端配置
 
-- API 服务地址：`http://192.168.31.89:8080`
-- 对象存储（MinIO）：`http://192.168.31.89:9000`
+- API 服务地址：`http://192.168.31.83:8080`
+- 对象存储（MinIO）：`http://192.168.31.83:9000`
 - 后端返回的封面 / 音频地址为完整 MinIO 地址，客户端直接使用，无需二次拼接
 - 修改位置：`entry/src/main/ets/utils/HttpUtil.ets` 中的 `baseUrl` / `imageBaseUrl`
 

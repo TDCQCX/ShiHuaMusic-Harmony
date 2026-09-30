@@ -1,6 +1,7 @@
 /**
- * 全局数据管理器（单例，ArkTS 规范）
- * 对齐 music-client Pinia stores：用户、Token、最近播放
+ * 全局数据管理器（单例）
+ *
+ * 对齐 music-client 的 Pinia Store：用户会话、最近播放、服务端配置。
  */
 import { ApiService } from '../api/ApiService';
 import { AudioManager } from './AudioManager';
@@ -10,9 +11,11 @@ import { TrackModel, UserInfo } from '../types/common';
 
 export class GlobalDataManager {
   private static instance: GlobalDataManager | null = null;
+
   private userInfo: UserInfo | null = null;
   private isLoggedIn: boolean = false;
   private recentPlayHistory: TrackModel[] = [];
+  private initialized: boolean = false;
   private audioManager: AudioManager;
 
   private constructor() {
@@ -27,10 +30,16 @@ export class GlobalDataManager {
   }
 
   /**
-   * 应用启动时恢复本地会话
+   * 应用启动时恢复本地会话与服务器配置
    */
   async initialize(): Promise<void> {
-    const token = await StorageUtil.getString('token', '');
+    // 启动流程中可能被多处调用，这里保证只执行一次
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    await HttpUtil.loadServerConfig();
+    const token: string = await StorageUtil.getString('token', '');
     if (token) {
       HttpUtil.setToken(token);
     }
@@ -61,9 +70,15 @@ export class GlobalDataManager {
     return HttpUtil.getToken();
   }
 
-  /**
-   * 登录成功后写入会话
-   */
+  /** 用户头像地址（后端字段为 userAvatar） */
+  getAvatar(): string {
+    const info = this.userInfo;
+    if (info && info.userAvatar) {
+      return info.userAvatar;
+    }
+    return '';
+  }
+
   async setLoginStatus(userInfo: UserInfo, token: string): Promise<void> {
     this.userInfo = userInfo;
     this.isLoggedIn = true;
@@ -72,9 +87,6 @@ export class GlobalDataManager {
     await StorageUtil.putObject<UserInfo>('user_info', userInfo);
   }
 
-  /**
-   * 仅更新用户资料（保留会话）
-   */
   async updateUserInfo(userInfo: UserInfo): Promise<void> {
     this.userInfo = userInfo;
     if (this.isLoggedIn) {
@@ -82,22 +94,21 @@ export class GlobalDataManager {
     }
   }
 
-  /**
-   * 退出/注销：清理会话
-   */
   async clearLoginStatus(): Promise<void> {
     this.userInfo = null;
     this.isLoggedIn = false;
     HttpUtil.clearToken();
+    // 与参考实现一致：退出后清空列表中的收藏态，避免残留高亮
+    this.audioManager.clearAllLikeStatus();
     await StorageUtil.remove('token');
     await StorageUtil.remove('user_info');
   }
 
   /**
-   * 校验登录状态（网络失败时保留本地会话，避免误登出）
+   * 校验登录状态：网络异常时保留本地会话，避免误登出
    */
   async checkLoginStatus(): Promise<boolean> {
-    if (!this.isLoggedIn) {
+    if (!this.isLoggedIn || !HttpUtil.hasToken()) {
       return false;
     }
     try {
@@ -110,12 +121,13 @@ export class GlobalDataManager {
       await this.clearLoginStatus();
       return false;
     } catch (error) {
-      console.warn('登录状态校验网络异常，保留本地会话');
+      console.warn('校验登录状态时网络异常，保留本地会话');
       return this.isLoggedIn;
     }
   }
 
   // ========== 最近播放 ==========
+
   getRecentPlayHistory(): TrackModel[] {
     return this.recentPlayHistory;
   }

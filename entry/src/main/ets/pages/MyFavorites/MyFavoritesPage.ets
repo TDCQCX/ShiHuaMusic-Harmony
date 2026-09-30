@@ -1,50 +1,60 @@
 /**
- * 我的喜欢（收藏歌曲）：分页 + 搜索 + 取消收藏
+ * 我的喜欢：收藏歌曲列表
  */
+import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
+import { TrackMapper } from '../../utils/TrackMapper';
 import { Song, SongQuery, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 
 @Entry
 @Component
 struct MyFavoritesPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State songs: Song[] = [];
-  @State searchKeyword: string = '';
   @State isLoading: boolean = true;
   @State loadingMore: boolean = false;
   @State total: number = 0;
+  @State currentTrackId: string = '';
 
   private currentPage: number = 1;
-  private readonly pageSize: number = 20;
+  private readonly PAGE_SIZE: number = 20;
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
+
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrackId = track.id;
+  };
 
   aboutToAppear(): void {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    this.loadFavorites(true);
+    this.audioManager.onTrackChange(this.trackListener);
+    const current: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (current !== null) {
+      this.currentTrackId = current.id;
+    }
+    this.load(true);
   }
 
-  private buildQuery(pageNum: number): SongQuery {
-    const query: SongQuery = {
-      pageNum: pageNum,
-      pageSize: this.pageSize,
-      songName: this.searchKeyword ? this.searchKeyword : undefined,
-      artistName: undefined,
-      album: undefined
-    };
-    return query;
+  aboutToDisappear(): void {
+    this.audioManager.offTrackChange(this.trackListener);
   }
 
-  private async loadFavorites(reset: boolean): Promise<void> {
+  private async load(reset: boolean): Promise<void> {
     if (reset) {
       this.isLoading = true;
       this.currentPage = 1;
@@ -52,96 +62,77 @@ struct MyFavoritesPage {
       this.loadingMore = true;
     }
     try {
-      const result = await ApiService.getFavoriteSongs(this.buildQuery(this.currentPage));
+      const query: SongQuery = {
+        pageNum: this.currentPage,
+        pageSize: this.PAGE_SIZE,
+        songName: undefined,
+        artistName: undefined,
+        album: undefined
+      };
+      const result = await ApiService.getFavoriteSongs(query);
       if (result.code === 0 && result.data) {
         this.total = result.data.total;
-        if (reset) {
-          this.songs = result.data.items;
-        } else {
-          const merged = this.songs.concat(result.data.items);
-          this.songs = merged;
-        }
-        if (result.data.items.length === this.pageSize) {
-          this.currentPage++;
-        }
+        this.songs = reset ? result.data.items : this.songs.concat(result.data.items);
       }
     } catch (error) {
-      console.error('加载收藏歌曲失败:', error);
+      console.error('加载收藏歌曲失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
       this.loadingMore = false;
     }
   }
 
-  private toTrackModel(song: Song): TrackModel {
-    const track: TrackModel = {
-      id: song.songId.toString(),
-      title: song.songName,
-      artist: song.artistName,
-      album: song.album,
-      cover: song.coverUrl,
-      url: song.audioUrl,
-      duration: Number(song.duration) * 1000,
-      likeStatus: song.likeStatus
-    };
-    return track;
-  }
-
-  private playSong(song: Song, index: number): void {
-    const tracks: TrackModel[] = [];
-    this.songs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
+  private play(song: Song, index: number): void {
+    const tracks: TrackModel[] = TrackMapper.fromSongs(this.songs);
     this.audioManager.setTrackList(tracks, index);
     this.audioManager.play(index);
-    this.globalData.addRecentPlay(tracks[index]);
+    if (index >= 0 && index < tracks.length) {
+      this.globalData.addRecentPlay(tracks[index]);
+    }
   }
 
-  private toggleLike(song: Song): void {
-    ApiService.cancelCollectSong(song.songId).then((result) => {
+  private async unlike(song: Song): Promise<void> {
+    try {
+      const result = await ApiService.cancelCollectSong(song.songId);
       if (result.code === 0) {
+        this.songs = this.songs.filter((item: Song) => item.songId !== song.songId);
+        this.total = Math.max(0, this.total - 1);
         this.audioManager.setLikeStatus(song.songId, 0);
-        const updated = this.songs.filter((item: Song) => item.songId !== song.songId);
-        this.songs = updated;
       }
-    });
+    } catch (error) {
+      console.error('取消收藏失败: ' + JSON.stringify(error));
+    }
   }
+
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text('我的喜欢')
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Image($r('app.media.search'))
-          .width(22)
-          .height(22)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: '我的喜欢' })
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
       } else if (this.songs.length === 0) {
-        EmptyView({ message: '暂无收藏的歌曲', subMessage: '去发现你喜欢的音乐吧' })
+        EmptyView({
+          message: '还没有喜欢的歌曲',
+          subMessage: '去发现页听听看',
+          actionText: '去发现',
+          onAction: () => NavUtil.back()
+        })
           .layoutWeight(1)
       } else {
         List() {
@@ -150,22 +141,32 @@ struct MyFavoritesPage {
               SongRow({
                 song: song,
                 index: index,
-                onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex),
-                onLike: (item: Song) => this.toggleLike(item)
+                active: this.currentTrackId === song.songId.toString(),
+                onPlay: (item: Song, itemIndex: number) => this.play(item, itemIndex),
+                onLike: (item: Song) => this.unlike(item)
               })
             }
-            .margin({ bottom: 1 })
           }, (song: Song) => song.songId.toString())
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider'), startMargin: 76, endMargin: ThemeUtil.getSpacing('md') })
+        .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
         .onReachEnd(() => {
           if (!this.isLoading && !this.loadingMore && this.songs.length < this.total) {
-            this.loadFavorites(false);
+            this.currentPage++;
+            this.load(false);
           }
         })
       }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
+
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')

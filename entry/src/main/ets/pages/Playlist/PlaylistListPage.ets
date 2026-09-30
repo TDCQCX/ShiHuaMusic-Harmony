@@ -1,44 +1,41 @@
 /**
- * 全部歌单：居中搜索框 + 精选/收藏切换 + 风格下拉筛选 + 卡片列表
+ * 歌单广场：精选歌单 / 我的收藏
  */
+import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
-import { FavoritePlaylist, PlaylistQuery, RecommendedPlaylist } from '../../types/common';
+import { Playlist, PlaylistQuery } from '../../types/common';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
-import { TabManager } from '../../utils/TabManager';
 
 @Entry
 @Component
 struct PlaylistListPage {
-  @State playlists: RecommendedPlaylist[] = [];
-  @State searchKeyword: string = '';
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
+  @State playlists: Playlist[] = [];
+  @State keyword: string = '';
   @State activeTab: number = 0;
   @State isLoading: boolean = true;
   @State loadingMore: boolean = false;
   @State total: number = 0;
 
   private currentPage: number = 1;
-  private readonly pageSize: number = 12;
+  private readonly PAGE_SIZE: number = 12;
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
 
   aboutToAppear(): void {
-    this.loadPlaylists(true);
+    this.load(true);
   }
 
-  private buildQuery(pageNum: number): PlaylistQuery {
-    const query: PlaylistQuery = {
-      pageNum: pageNum,
-      pageSize: this.pageSize,
-      title: this.searchKeyword ? this.searchKeyword : undefined,
-      style: undefined
-    };
-    return query;
-  }
-
-  private async loadPlaylists(reset: boolean): Promise<void> {
+  private async load(reset: boolean): Promise<void> {
     if (reset) {
       this.isLoading = true;
       this.currentPage = 1;
@@ -46,39 +43,24 @@ struct PlaylistListPage {
       this.loadingMore = true;
     }
     try {
-      if (this.activeTab === 1) {
-        const result = await ApiService.getFavoritePlaylists();
-        if (result.code === 0 && result.data && result.data.items) {
-          const items = result.data.items;
-          const converted: RecommendedPlaylist[] = [];
-          items.forEach((item: FavoritePlaylist) => {
-            const playlist: RecommendedPlaylist = {
-              playlistId: item.id,
-              title: item.name,
-              coverUrl: item.coverImgUrl
-            };
-            converted.push(playlist);
-          });
-          this.playlists = converted;
-          this.total = converted.length;
-        }
-      } else {
-        const result = await ApiService.getAllPlaylists(this.buildQuery(this.currentPage));
-        if (result.code === 0 && result.data && result.data.items) {
-          this.total = result.data.total;
-          if (reset) {
-            this.playlists = result.data.items;
-          } else {
-            const merged = this.playlists.concat(result.data.items);
-            this.playlists = merged;
-          }
-          if (result.data.items.length === this.pageSize) {
-            this.currentPage++;
-          }
-        }
+      const query: PlaylistQuery = {
+        pageNum: this.currentPage,
+        pageSize: this.PAGE_SIZE,
+        title: this.keyword.length > 0 ? this.keyword : undefined,
+        style: undefined
+      };
+      const result = this.activeTab === 1
+        ? await ApiService.getFavoritePlaylists(query)
+        : await ApiService.getAllPlaylists(query);
+      if (result.code === 0 && result.data) {
+        this.total = result.data.total;
+        this.playlists = reset ? result.data.items : this.playlists.concat(result.data.items);
+      } else if (reset) {
+        this.playlists = [];
+        this.total = 0;
       }
     } catch (error) {
-      console.error('加载歌单列表失败:', error);
+      console.error('加载歌单失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
       this.loadingMore = false;
@@ -89,172 +71,160 @@ struct PlaylistListPage {
     if (this.activeTab === index) {
       return;
     }
-    this.activeTab = index;
     if (index === 1 && !this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    this.loadPlaylists(true);
+    this.activeTab = index;
+    this.load(true);
   }
 
-  private goToDetail(playlist: RecommendedPlaylist): void {
-    NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId });
-  }
-
-  private getAvatar(): string | Resource {
-    const userInfo = this.globalData.getUserInfo();
-    if (userInfo && (userInfo.avatarUrl || userInfo.userAvatar)) {
-      return userInfo.avatarUrl || userInfo.userAvatar;
-    }
-    return $r('app.media.default_avatar');
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      // 标题栏：返回 + 居中圆角搜索框 + 用户头像
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: '歌单' })
+
       Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        TextInput({ placeholder: '搜索歌单...', text: this.searchKeyword })
+        Image($r('app.media.search'))
+          .width(16)
+          .height(16)
+          .opacity(0.5)
+          .margin({ left: 12 })
+        TextInput({ placeholder: '搜索歌单', text: this.keyword })
           .layoutWeight(1)
-          .height(40)
-          .backgroundColor(ThemeUtil.getColor('surface'))
-          .borderRadius(20)
+          .height(42)
+          .backgroundColor(Color.Transparent)
           .fontSize(ThemeUtil.getFontSize('sm'))
-          .padding({ left: 16, right: 16 })
-          .margin({ left: ThemeUtil.getSpacing('sm'), right: ThemeUtil.getSpacing('sm') })
-          .onChange((value: string) => {
-            this.searchKeyword = value;
-          })
-          .onSubmit(() => this.loadPlaylists(true))
-        Image(this.getAvatar())
-          .width(36)
-          .height(36)
-          .borderRadius(ThemeUtil.getBorderRadius('full'))
-          .objectFit(ImageFit.Cover)
-          .backgroundColor(ThemeUtil.getColor('surface'))
-          .onClick(() => TabManager.setTab(2))
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
-
-      // 精选/收藏切换（左侧） + 风格下拉（右侧）
-      Row() {
-        Row() {
-          Text('精选歌单')
-            .fontSize(ThemeUtil.getFontSize('sm'))
-            .fontColor(this.activeTab === 0 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textHint'))
-            .fontWeight(this.activeTab === 0 ? FontWeight.Bold : FontWeight.Normal)
-            .onClick(() => this.switchTab(0))
-          Text('我的收藏')
-            .fontSize(ThemeUtil.getFontSize('sm'))
-            .fontColor(this.activeTab === 1 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textHint'))
-            .fontWeight(this.activeTab === 1 ? FontWeight.Bold : FontWeight.Normal)
-            .margin({ left: ThemeUtil.getSpacing('lg') })
-            .onClick(() => this.switchTab(1))
+          .padding({ left: 8, right: 8 })
+          .onChange((value: string) => this.keyword = value)
+          .onSubmit(() => this.load(true))
+        if (this.keyword.length > 0) {
+          Image($r('app.media.clear'))
+            .width(16)
+            .height(16)
+            .margin({ right: 12 })
+            .onClick(() => {
+              this.keyword = '';
+              this.load(true);
+            })
         }
-        .layoutWeight(1)
-
-        Blank()
       }
       .width('100%')
-      .height(52)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .height(42)
       .backgroundColor(ThemeUtil.getColor('surface'))
+      .borderRadius(ThemeUtil.getBorderRadius('full'))
+      .margin({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .margin({ bottom: ThemeUtil.getSpacing('sm') })
+
+      Row() {
+        ForEach(['精选歌单', '我的收藏'], (label: string, index: number) => {
+          Column() {
+            Text(label)
+              .fontSize(ThemeUtil.getFontSize('md'))
+              .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.activeTab === index ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
+            Row()
+              .width(this.activeTab === index ? 28 : 0)
+              .height(2.5)
+              .borderRadius(2)
+              .backgroundColor(ThemeUtil.getColor('primary'))
+              .margin({ top: 6 })
+              .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+          }
+          .layoutWeight(1)
+          .height(48)
+          .justifyContent(FlexAlign.Center)
+          .onClick(() => this.switchTab(index))
+        }, (label: string) => label)
+      }
+      .width('100%')
       .margin({ bottom: ThemeUtil.getSpacing('sm') })
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
       } else if (this.playlists.length === 0) {
-        EmptyView({ message: '暂无歌单', subMessage: '换个筛选条件试试吧' })
+        EmptyView({
+          message: this.activeTab === 1 ? '还没有收藏歌单' : '暂时没有歌单',
+          subMessage: this.activeTab === 1 ? '去歌单详情页点收藏吧' : '换个关键词试试'
+        })
           .layoutWeight(1)
       } else {
         Grid() {
-          ForEach(this.playlists, (playlist: RecommendedPlaylist) => {
+          ForEach(this.playlists, (playlist: Playlist) => {
             GridItem() {
               Column() {
-                Stack() {
-                  Image(playlist.coverUrl ? playlist.coverUrl : $r('app.media.default_cover'))
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  Image(SafeUtil.image(playlist.coverUrl, $r('app.media.default_cover')))
                     .width('100%')
                     .aspectRatio(1)
                     .borderRadius(ThemeUtil.getBorderRadius('lg'))
                     .objectFit(ImageFit.Cover)
-                    .backgroundColor(ThemeUtil.getColor('surface'))
-                    .shadow({ radius: 8, color: 'rgba(0, 0, 0, 0.10)', offsetY: 4 })
-                  Circle()
-                    .width(36)
-                    .height(36)
-                    .fill('#FFFFFF')
-                    .opacity(0.9)
-                    .position({ x: '72%', y: '68%' })
-                    .shadow({ radius: 6, color: 'rgba(0, 0, 0, 0.25)' })
-                  SymbolGlyph($r('sys.symbol.play_fill'))
-                    .fontSize(18)
-                    .fontColor([ThemeUtil.getColor('primary')])
-                    .position({ x: '77%', y: '71%' })
+                    .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+                  Column() {
+                    Image($r('app.media.play'))
+                      .width(14)
+                      .height(14)
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(ThemeUtil.getBorderRadius('full'))
+                  .backgroundColor(ThemeUtil.hexToRgba('#FFFFFF', 0.92))
+                  .justifyContent(FlexAlign.Center)
+                  .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
                 }
                 .width('100%')
                 .aspectRatio(1)
+                .shadow(ThemeUtil.elevation(1))
+
                 Text(playlist.title)
-                  .fontSize(ThemeUtil.getFontSize('xs'))
+                  .fontSize(ThemeUtil.getFontSize('sm'))
                   .fontColor(ThemeUtil.getColor('textPrimary'))
-                  .maxLines(1)
+                  .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
-                  .margin({ top: ThemeUtil.getSpacing('xs') })
-                Row() {
-                  Image($r('app.media.default_avatar'))
-                    .width(14)
-                    .height(14)
-                    .borderRadius(ThemeUtil.getBorderRadius('full'))
-                    .objectFit(ImageFit.Cover)
-                  Text('ShiHua Music')
-                    .fontSize(ThemeUtil.getFontSize('xs'))
-                    .fontColor(ThemeUtil.getColor('textHint'))
-                    .margin({ left: 4 })
-                }
-                .width('100%')
-                .justifyContent(FlexAlign.Start)
-                .margin({ top: 2 })
+                  .margin({ top: ThemeUtil.getSpacing('sm') })
               }
               .width('100%')
-              .onClick(() => this.goToDetail(playlist))
+              .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
             }
-          }, (playlist: RecommendedPlaylist) => playlist.playlistId.toString())
+          }, (playlist: Playlist) => playlist.playlistId.toString())
         }
         .layoutWeight(1)
         .columnsTemplate('1fr 1fr')
         .columnsGap(ThemeUtil.getSpacing('md'))
         .rowsGap(ThemeUtil.getSpacing('lg'))
-        .padding(ThemeUtil.getSpacing('md'))
+        .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: Layout.PAGE_BOTTOM_INSET })
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
-          if (this.activeTab === 0 && !this.isLoading && !this.loadingMore && this.playlists.length < this.total) {
-            this.loadPlaylists(false);
+          if (!this.isLoading && !this.loadingMore && this.playlists.length < this.total) {
+            this.currentPage++;
+            this.load(false);
           }
         })
       }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
 
-      if (this.loadingMore) {
-        LoadingProgress()
-          .width(24)
-          .height(24)
-          .color(ThemeUtil.getColor('primary'))
-          .margin({ top: 8, bottom: 8 })
-      }
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')

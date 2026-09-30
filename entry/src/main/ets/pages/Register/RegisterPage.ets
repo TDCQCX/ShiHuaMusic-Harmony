@@ -1,23 +1,29 @@
 /**
- * 注册页（用户名/邮箱/验证码/密码/确认密码）
+ * 注册：用户名 / 邮箱 / 验证码 / 密码
  */
+import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { ThemeUtil } from '../../utils/ThemeUtil';
 import { RegisterRequest } from '../../types/common';
+import { NavBar } from '../../components/common/NavBar';
 
 @Entry
 @Component
 struct RegisterPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State username: string = '';
   @State email: string = '';
-  @State verificationCode: string = '';
+  @State code: string = '';
   @State password: string = '';
   @State confirmPassword: string = '';
+  @State countdown: number = 0;
   @State isLoading: boolean = false;
   @State errorMessage: string = '';
-  @State fieldError: string = '';
-  @State countdown: number = 0;
+  @State codeMessage: string = '';
 
   private timerId: number = -1;
 
@@ -29,28 +35,20 @@ struct RegisterPage {
   }
 
   private validate(): boolean {
-    const usernameRegex = /^[a-zA-Z0-9_-]{4,16}$/;
-    if (!usernameRegex.test(this.username)) {
-      this.errorMessage = '用户名格式：4-16位字符（字母、数字、下划线、连字符）';
+    if (!/^[a-zA-Z0-9_-]{4,16}$/.test(this.username)) {
+      this.errorMessage = '用户名需为 4-16 位字母、数字、下划线或连字符';
       return false;
     }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(this.email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email)) {
       this.errorMessage = '请输入正确的邮箱格式';
       return false;
     }
-    const codeRegex = /^[0-9a-zA-Z]{6}$/;
-    if (!codeRegex.test(this.verificationCode)) {
-      this.errorMessage = '验证码格式：6位字符（大小写字母、数字）';
+    if (!/^[0-9a-zA-Z]{6}$/.test(this.code)) {
+      this.errorMessage = '验证码为 6 位字母或数字';
       return false;
     }
-    const pwdRegex = /^(?![0-9]+$)(?![a-zA-Z]+$)[0-9A-Za-z\W]{8,18}$/;
-    if (!pwdRegex.test(this.password)) {
-      this.errorMessage = '密码格式：8-18位数字、字母、符号的任意两种组合';
-      return false;
-    }
-    if (!this.confirmPassword) {
-      this.errorMessage = '请再次输入密码';
+    if (!/^(?![0-9]+$)(?![a-zA-Z]+$)[0-9A-Za-z\W]{8,18}$/.test(this.password)) {
+      this.errorMessage = '密码需为 8-18 位，且包含数字、字母、符号中的任意两种';
       return false;
     }
     if (this.password !== this.confirmPassword) {
@@ -61,22 +59,22 @@ struct RegisterPage {
     return true;
   }
 
-  private async handleSendCode(): Promise<void> {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(this.email)) {
-      this.fieldError = '请先输入正确的邮箱';
+  private async sendCode(): Promise<void> {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email)) {
+      this.codeMessage = '请先填写正确的邮箱';
       return;
     }
     try {
       const result = await ApiService.sendVerificationCode(this.email);
       if (result.code === 0) {
-        this.fieldError = '';
+        this.codeMessage = '';
         this.startCountdown();
+        this.getUIContext().getPromptAction().showToast({ message: '验证码已发送', duration: 1600 });
       } else {
-        this.fieldError = result.message || '发送验证码失败';
+        this.codeMessage = result.message;
       }
     } catch (error) {
-      this.fieldError = (error as Error).message;
+      this.codeMessage = (error as Error).message;
     }
   }
 
@@ -94,28 +92,24 @@ struct RegisterPage {
     }, 1000);
   }
 
-  private async handleRegister(): Promise<void> {
+  private async register(): Promise<void> {
     if (!this.validate()) {
       return;
     }
     this.isLoading = true;
-    this.errorMessage = '';
     try {
       const request: RegisterRequest = {
         username: this.username,
         email: this.email,
         password: this.password,
-        verificationCode: this.verificationCode
+        verificationCode: this.code
       };
       const result = await ApiService.register(request);
       if (result.code === 0) {
-        this.getUIContext().getPromptAction().showToast({
-          message: '注册成功，请登录',
-          duration: 1500
-        });
+        this.getUIContext().getPromptAction().showToast({ message: '注册成功，请登录', duration: 1600 });
         NavUtil.replace('pages/Login/LoginPage');
       } else {
-        this.errorMessage = result.message || '注册失败';
+        this.errorMessage = result.message;
       }
     } catch (error) {
       this.errorMessage = (error as Error).message;
@@ -124,117 +118,90 @@ struct RegisterPage {
     }
   }
 
-  private goToLogin(): void {
-    NavUtil.replace('pages/Login/LoginPage');
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
     Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text('注册')
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Text('')
-          .width(24)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      NavBar({ title: '注册' })
 
-      // 整体靠上，与登录页保持一致的位置感
       Scroll() {
         Column() {
-          Text('创建账户')
-            .fontSize(ThemeUtil.getFontSize('xl'))
+          Text('创建账号')
+            .fontSize(ThemeUtil.getFontSize('xxl'))
             .fontWeight(FontWeight.Bold)
             .fontColor(ThemeUtil.getColor('textPrimary'))
             .width('100%')
-            .textAlign(TextAlign.Center)
-            .margin({ top: 56, bottom: 4 })
-          Text('发现更多好音乐')
+            .textAlign(TextAlign.Start)
+            .margin({ top: ThemeUtil.getSpacing('lg'), bottom: 6 })
+          Text('开始收藏属于你的音乐')
             .fontSize(ThemeUtil.getFontSize('sm'))
             .fontColor(ThemeUtil.getColor('textHint'))
             .width('100%')
-            .textAlign(TextAlign.Center)
-            .margin({ bottom: ThemeUtil.getSpacing('lg') })
+            .textAlign(TextAlign.Start)
+            .margin({ bottom: ThemeUtil.getSpacing('xl') })
 
-          this.buildInput('用户名', this.username, '请输入用户名（4-16位）', InputType.Normal, (value: string) => {
+          this.input('用户名', '4-16 位字母、数字、_ 或 -', this.username, InputType.Normal, (value: string) => {
             this.username = value;
             this.errorMessage = '';
           })
-          this.buildInput('邮箱', this.email, '请输入邮箱', InputType.Email, (value: string) => {
+          this.input('邮箱', '用于接收验证码', this.email, InputType.Email, (value: string) => {
             this.email = value;
             this.errorMessage = '';
           })
 
           Column() {
-            Row() {
-              TextInput({ placeholder: '验证码（6位）', text: this.verificationCode })
+            Row({ space: ThemeUtil.getSpacing('sm') }) {
+              TextInput({ placeholder: '6 位验证码', text: this.code })
                 .layoutWeight(1)
-                .height(48)
+                .height(50)
+                .fontSize(ThemeUtil.getFontSize('sm'))
                 .backgroundColor(ThemeUtil.getColor('surface'))
                 .borderRadius(ThemeUtil.getBorderRadius('md'))
                 .onChange((value: string) => {
-                  this.verificationCode = value;
+                  this.code = value;
                   this.errorMessage = '';
                 })
-              if (this.countdown > 0) {
-                Button(this.countdown.toString() + 's 后重试')
-                  .width(120)
-                  .height(48)
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(ThemeUtil.getColor('error'))
-                  .backgroundColor(ThemeUtil.getColor('surface'))
-                  .borderWidth(1)
-                  .borderColor(ThemeUtil.getColor('error'))
-                  .borderRadius(ThemeUtil.getBorderRadius('md'))
-                  .margin({ left: ThemeUtil.getSpacing('sm') })
-              } else {
-                Button('获取验证码')
-                  .width(120)
-                  .height(48)
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(ThemeUtil.getColor('onPrimary'))
-                  .backgroundColor(ThemeUtil.getColor('primary'))
-                  .borderRadius(ThemeUtil.getBorderRadius('md'))
-                  .margin({ left: ThemeUtil.getSpacing('sm') })
-                  .onClick(() => this.handleSendCode())
-              }
+
+              Button(this.countdown > 0 ? this.countdown.toString() + 's' : '获取验证码')
+                .width(118)
+                .height(50)
+                .fontSize(ThemeUtil.getFontSize('sm'))
+                .fontColor(this.countdown > 0 ? ThemeUtil.getColor('textHint') : ThemeUtil.getColor('onPrimary'))
+                .backgroundColor(this.countdown > 0 ? ThemeUtil.getColor('surfaceVariant') : ThemeUtil.getColor('primary'))
+                .borderRadius(ThemeUtil.getBorderRadius('md'))
+                .enabled(this.countdown === 0)
+                .onClick(() => this.sendCode())
             }
             .width('100%')
 
-            if (this.fieldError.length > 0) {
-              Text(this.fieldError)
+            if (this.codeMessage.length > 0) {
+              Text(this.codeMessage)
                 .fontSize(ThemeUtil.getFontSize('xs'))
                 .fontColor(ThemeUtil.getColor('error'))
                 .width('100%')
-                .margin({ top: ThemeUtil.getSpacing('xs') })
+                .margin({ top: 6 })
             }
           }
           .width('100%')
           .margin({ bottom: ThemeUtil.getSpacing('md') })
 
-          this.buildInput('密码', this.password, '请输入密码（8-18位）', InputType.Password, (value: string) => {
+          this.input('密码', '8-18 位，至少两种字符组合', this.password, InputType.Password, (value: string) => {
             this.password = value;
             this.errorMessage = '';
           })
-          this.buildInput('确认密码', this.confirmPassword, '请再次输入密码', InputType.Password, (value: string) => {
+          this.input('确认密码', '再次输入密码', this.confirmPassword, InputType.Password, (value: string) => {
             this.confirmPassword = value;
             this.errorMessage = '';
           })
@@ -247,29 +214,28 @@ struct RegisterPage {
               .margin({ bottom: ThemeUtil.getSpacing('md') })
           }
 
-          Button(this.isLoading ? '注册中...' : '注册')
+          Button(this.isLoading ? '注册中' : '注册')
             .width('100%')
-            .height(48)
+            .height(50)
             .fontSize(ThemeUtil.getFontSize('md'))
             .fontColor(ThemeUtil.getColor('onPrimary'))
             .backgroundColor(ThemeUtil.getColor('primary'))
             .borderRadius(ThemeUtil.getBorderRadius('full'))
             .enabled(!this.isLoading)
-            .onClick(() => this.handleRegister())
-            .margin({ bottom: ThemeUtil.getSpacing('md') })
+            .onClick(() => this.register())
 
           Row() {
-            Text('已有账户？')
+            Text('已有账号？')
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('textHint'))
             Text('去登录')
               .fontSize(ThemeUtil.getFontSize('sm'))
               .fontColor(ThemeUtil.getColor('primary'))
-              .onClick(() => this.goToLogin())
+              .onClick(() => NavUtil.replace('pages/Login/LoginPage'))
           }
           .width('100%')
           .justifyContent(FlexAlign.Center)
-          .margin({ bottom: ThemeUtil.getSpacing('xl') })
+          .margin({ top: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('xl') })
         }
         .width('100%')
         .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
@@ -284,22 +250,23 @@ struct RegisterPage {
   }
 
   @Builder
-  private buildInput(label: string, value: string, placeholder: string, inputType: InputType, onChange: (value: string) => void) {
+  private input(label: string, placeholder: string, value: string, type: InputType, onChange: (value: string) => void) {
     Column() {
       Text(label)
         .fontSize(ThemeUtil.getFontSize('xs'))
         .fontColor(ThemeUtil.getColor('textSecondary'))
         .width('100%')
-        .margin({ bottom: 4 })
+        .margin({ bottom: 6 })
       TextInput({ placeholder: placeholder, text: value })
+        .type(type)
         .width('100%')
-        .height(48)
-        .type(inputType)
+        .height(50)
+        .fontSize(ThemeUtil.getFontSize('sm'))
         .backgroundColor(ThemeUtil.getColor('surface'))
         .borderRadius(ThemeUtil.getBorderRadius('md'))
         .onChange((inputValue: string) => onChange(inputValue))
-        .margin({ bottom: ThemeUtil.getSpacing('md') })
     }
     .width('100%')
+    .margin({ bottom: ThemeUtil.getSpacing('md') })
   }
 }

@@ -1,64 +1,74 @@
 /**
- * 启动界面（Splash）：深紫渐变背景 + 白色圆角图标卡 + 应用名 + 动态频谱
- * 展示约 1.9s 后淡出并替换到主界面，样式与应用图标（cover.png）保持一致
+ * 启动页
+ *
+ * 视觉：青色系品牌渐变（非紫色）+ 白色圆角图标 + 应用名 + 动态频谱。
+ * 节奏：图标放大淡入 -> 标题上移淡入 -> 副标题淡入 -> 整体淡出进入主界面。
  */
+import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
 import { NavUtil } from '../../utils/NavUtil';
+import { GlobalDataManager } from '../../utils/GlobalDataManager';
 
 @Entry
 @Component
 struct SplashPage {
-  @State coverScale: number = 0.72;
-  @State coverOpacity: number = 0;
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
+  @State logoScale: number = 0.75;
+  @State logoOpacity: number = 0;
   @State titleOpacity: number = 0;
-  @State titleTranslate: number = 16;
-  @State taglineOpacity: number = 0;
+  @State titleOffset: number = 18;
+  @State subtitleOpacity: number = 0;
   @State pageOpacity: number = 1;
   @State eqTick: number = 0;
 
-  private timerId: number = -1;
+  private navTimer: number = -1;
   private eqTimer: number = -1;
 
   aboutToAppear(): void {
-    // 图标卡：放大 + 淡入
+    // 与应用初始化并行，缩短白屏时间
+    GlobalDataManager.getInstance().initialize();
+
     setTimeout(() => {
-      this.getUIContext().animateTo({ duration: 560, curve: Curve.EaseOut }, () => {
-        this.coverScale = 1;
-        this.coverOpacity = 1;
+      this.getUIContext().animateTo({ duration: Motion.SLOWER, curve: Curve.EaseOut }, () => {
+        this.logoScale = 1;
+        this.logoOpacity = 1;
       });
     }, 60);
-    // 标题与副标题：上移淡入
-    setTimeout(() => {
-      this.getUIContext().animateTo({ duration: 480, curve: Curve.EaseOut }, () => {
-        this.titleOpacity = 1;
-        this.titleTranslate = 0;
-      });
-    }, 380);
-    setTimeout(() => {
-      this.getUIContext().animateTo({ duration: 460, curve: Curve.EaseOut }, () => {
-        this.taglineOpacity = 1;
-      });
-    }, 560);
 
-    // 动态频谱：模拟播放中的律动
+    setTimeout(() => {
+      this.getUIContext().animateTo({ duration: Motion.SLOW, curve: Curve.EaseOut }, () => {
+        this.titleOpacity = 1;
+        this.titleOffset = 0;
+      });
+    }, 320);
+
+    setTimeout(() => {
+      this.getUIContext().animateTo({ duration: Motion.SLOW, curve: Curve.EaseOut }, () => {
+        this.subtitleOpacity = 1;
+      });
+    }, 520);
+
     this.eqTimer = setInterval(() => {
       this.eqTick++;
-    }, 120);
+    }, 110);
 
-    // 停留后整体淡出并替换到主界面
-    this.timerId = setTimeout(() => {
-      this.getUIContext().animateTo({ duration: 320, curve: Curve.EaseIn }, () => {
+    this.navTimer = setTimeout(() => {
+      this.getUIContext().animateTo({ duration: Motion.NORMAL, curve: Curve.EaseIn }, () => {
         this.pageOpacity = 0;
       });
       setTimeout(() => {
         NavUtil.replace('pages/MainTabs/MainTabs');
-      }, 340);
-    }, 1900);
+      }, Motion.NORMAL);
+    }, 1800);
   }
 
   aboutToDisappear(): void {
-    if (this.timerId !== -1) {
-      clearTimeout(this.timerId);
-      this.timerId = -1;
+    if (this.navTimer !== -1) {
+      clearTimeout(this.navTimer);
+      this.navTimer = -1;
     }
     if (this.eqTimer !== -1) {
       clearInterval(this.eqTimer);
@@ -66,96 +76,95 @@ struct SplashPage {
     }
   }
 
-  private getEqHeight(index: number): number {
-    const base: number[] = [10, 16, 24, 16, 10];
-    const wave: number = Math.abs(Math.sin(this.eqTick * 0.45 + index * 1.15));
-    return 8 + base[index] * (0.35 + 0.65 * wave);
+  /** 频谱高度：居中的梯形分布叠加波动 */
+  private barHeight(index: number): number {
+    const pattern: number[] = [12, 20, 30, 22, 14];
+    const wave: number = Math.abs(Math.sin(this.eqTick * 0.42 + index * 1.05));
+    return pattern[index] * (0.4 + 0.6 * wave);
   }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 320, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.SLOW, curve: Curve.EaseOut })
       .opacity(0)
-    PageTransitionExit({ duration: 240, curve: Curve.EaseIn })
+    PageTransitionExit({ duration: Motion.NORMAL, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   @Builder
-  private buildEqBar(index: number) {
+  private eqBar(index: number) {
     Column()
       .width(5)
-      .height(this.getEqHeight(index))
+      .height(this.barHeight(index))
       .borderRadius(2.5)
-      .backgroundColor('rgba(255, 255, 255, 0.85)')
+      .backgroundColor('rgba(255, 255, 255, 0.9)')
   }
 
   build() {
     Column() {
+      // 隐藏节点：主题版本变化驱动重建（启动页也会跟随系统深浅色）
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
       Column() {
-        // 白色圆角图标卡，内含应用图标 cover
         Column() {
           Image($r('app.media.cover'))
-            .width(92)
-            .height(92)
+            .width(94)
+            .height(94)
             .objectFit(ImageFit.Cover)
         }
-        .width(128)
-        .height(128)
+        .width(126)
+        .height(126)
         .backgroundColor('#FFFFFF')
-        .borderRadius(32)
-        .alignItems(HorizontalAlign.Center)
+        .borderRadius(30)
         .justifyContent(FlexAlign.Center)
-        .shadow({
-          radius: 28,
-          color: 'rgba(0, 0, 0, 0.28)',
-          offsetY: 12
-        })
-        .scale({ x: this.coverScale, y: this.coverScale })
-        .opacity(this.coverOpacity)
-        .animation({ duration: 560, curve: Curve.EaseOut })
+        .shadow({ radius: 26, color: 'rgba(0, 0, 0, 0.25)', offsetY: 12 })
+        .scale({ x: this.logoScale, y: this.logoScale })
+        .opacity(this.logoOpacity)
 
-        Text('拾华音乐')
+        Text('诗华音乐')
           .fontSize(30)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
           .letterSpacing(6)
           .margin({ top: 30 })
           .opacity(this.titleOpacity)
-          .translate({ y: this.titleTranslate })
-          .animation({ duration: 480, curve: Curve.EaseOut })
+          .translate({ y: this.titleOffset })
 
-        Text('听见美好 · 拾起华章')
+        Text('听见美好 · 诗起华章')
           .fontSize(14)
-          .fontColor('rgba(255, 255, 255, 0.78)')
-          .letterSpacing(2)
+          .fontColor('rgba(255, 255, 255, 0.82)')
+          .letterSpacing(3)
           .margin({ top: 12 })
-          .opacity(this.taglineOpacity)
-          .animation({ duration: 460, curve: Curve.EaseOut })
+          .opacity(this.subtitleOpacity)
 
-        // 播放中的动态频谱
-        Row({ space: 5 }) {
-          this.buildEqBar(0)
-          this.buildEqBar(1)
-          this.buildEqBar(2)
-          this.buildEqBar(3)
-          this.buildEqBar(4)
+        Row({ space: 6 }) {
+          this.eqBar(0)
+          this.eqBar(1)
+          this.eqBar(2)
+          this.eqBar(3)
+          this.eqBar(4)
         }
         .alignItems(VerticalAlign.Bottom)
         .height(34)
-        .margin({ top: 28 })
-        .opacity(this.taglineOpacity)
-        .animation({ duration: 460, curve: Curve.EaseOut })
+        .margin({ top: 30 })
+        .opacity(this.subtitleOpacity)
       }
       .width('100%')
+      .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
+
+      Text('HarmonyOS 原生版')
+        .fontSize(11)
+        .fontColor('rgba(255, 255, 255, 0.55)')
+        .letterSpacing(1)
+        .margin({ bottom: 36 })
+        .opacity(this.subtitleOpacity)
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
-    .linearGradient({
-      angle: 135,
-      colors: [['#7E22CE', 0], ['#4C1D95', 0.65], ['#2E1065', 1]]
-    })
+    .linearGradient({ angle: 160, colors: ThemeUtil.getBrandGradient() })
     .opacity(this.pageOpacity)
-    .animation({ duration: 320, curve: Curve.EaseIn })
   }
 }

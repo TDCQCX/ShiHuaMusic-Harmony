@@ -1,123 +1,118 @@
 /**
- * 数据模型定义（对齐 music-client 后端契约）
+ * 数据模型定义
+ *
+ * 严格对齐 music-server 的 VO / DTO：
+ * - SongVO / SongDetailVO / PlaylistVO / PlaylistDetailVO / ArtistVO / ArtistDetailVO
+ * - SongDTO / ArtistDTO / PlaylistDTO
+ *
+ * 注意：字段名必须与后端完全一致，否则会出现「能请求成功但界面空白」的问题。
  */
 
-// 通用响应结构（对应 client Result / ResultTable）
+/** 通用响应结构（对应 Result） */
 export interface ApiResult<T> {
   code: number;
   message: string;
   data?: T;
 }
 
-// 分页数据结构（对应 client ResultTable.data）
+/** 分页结构（对应 PageResult） */
 export interface PageData<T> {
-  items: T[];
   total: number;
-  pageSize: number;
-  currentPage: number;
+  items: T[];
 }
 
-// 用户信息（对应 client UserInfo）
-export interface UserInfo {
-  userId: number;
-  username: string;
-  phone: string;
-  email: string;
-  avatarUrl: string;
-  userAvatar: string;
-  introduction: string;
-  token: string;
-}
-
-// 歌曲（对应 client Song）
+/** 歌曲（对应 SongVO） */
 export interface Song {
   songId: number;
   songName: string;
   artistName: string;
-  album: string;
-  duration: string;
-  coverUrl: string;
-  audioUrl: string;
+  album: string | null;
+  duration: string | null;
+  coverUrl: string | null;
+  audioUrl: string | null;
   likeStatus: number;
-  releaseTime: string;
+  releaseTime: string | null;
 }
 
-// 歌曲详情（对应 client SongDetail）
-export interface SongDetail {
-  songId: number;
-  songName: string;
-  artistName: string;
-  album: string;
-  lyric: string;
-  duration: string;
-  coverUrl: string;
-  audioUrl: string;
-  releaseTime: string;
-  likeStatus: number;
-  comments: Comment[];
-}
-
-// 评论（对应 client Comment）
+/** 评论（对应 CommentVO） */
 export interface Comment {
   commentId: number;
   username: string;
-  userAvatar: string;
+  userAvatar: string | null;
   content: string;
   createTime: string;
   likeCount: number;
 }
 
-// 歌单详情（对应 client PlaylistDetail）
+/** 歌曲详情（对应 SongDetailVO） */
+export interface SongDetail {
+  songId: number;
+  songName: string;
+  artistName: string;
+  album: string | null;
+  lyric: string | null;
+  duration: string | null;
+  coverUrl: string | null;
+  audioUrl: string | null;
+  releaseTime: string | null;
+  likeStatus: number | null;
+  comments: Comment[];
+}
+
+/** 歌单（对应 PlaylistVO） */
+export interface Playlist {
+  playlistId: number;
+  title: string;
+  coverUrl: string | null;
+}
+
+/** 歌单详情（对应 PlaylistDetailVO，收藏状态字段为 likeStatus） */
 export interface PlaylistDetail {
   playlistId: number;
   title: string;
-  coverUrl: string;
-  introduction: string;
+  coverUrl: string | null;
+  introduction: string | null;
   songs: Song[];
   likeStatus: number;
   comments: Comment[];
-  isCollected: boolean;
 }
 
-// 歌手（列表项，对应 client 歌手列表条目）
+/** 歌手（对应 ArtistVO） */
 export interface Artist {
   artistId: number;
   artistName: string;
-  avatar: string;
+  avatar: string | null;
 }
 
-// 歌手详情（对应 client ArtistDetail）
+/** 歌手详情（对应 ArtistDetailVO） */
 export interface ArtistDetail {
   artistId: number;
   artistName: string;
-  avatar: string;
-  birth: string;
-  area: string;
-  introduction: string;
+  avatar: string | null;
+  birth: string | null;
+  area: string | null;
+  introduction: string | null;
   songs: Song[];
 }
 
-// 轮播图（对应 client banner 数据）
+/** 轮播图（对应 BannerVO） */
 export interface Banner {
   bannerId: number;
-  bannerUrl: string;
+  bannerUrl: string | null;
 }
 
-// 推荐歌单（首页/歌单页条目）
-export interface RecommendedPlaylist {
-  playlistId: number;
-  title: string;
-  coverUrl: string;
+/** 用户信息（对应 UserVO） */
+export interface UserInfo {
+  userId: number;
+  username: string;
+  email: string;
+  phone: string | null;
+  /** 后端字段名为 userAvatar，可为 null */
+  userAvatar: string | null;
+  introduction: string | null;
 }
 
-// 收藏的歌单（对应 client favoriteStore）
-export interface FavoritePlaylist {
-  id: number;
-  name: string;
-  coverImgUrl: string;
-}
-
-// 播放器内部歌曲模型（对应 client trackModel）
+/** 播放器内部曲目模型 */
 export interface TrackModel {
   id: string;
   title: string;
@@ -129,12 +124,8 @@ export interface TrackModel {
   likeStatus: number;
 }
 
-// 播放地址项（song/url/v1 返回）
-export interface SongUrlItem {
-  url: string;
-}
-
 // ========== 请求体 ==========
+
 export interface LoginRequest {
   email: string;
   password: string;
@@ -155,16 +146,27 @@ export interface ResetPasswordRequest {
 }
 
 export interface UpdateUserInfoRequest {
-  userId: number;
   username: string;
-  phone: string;
   email: string;
+  phone: string;
   introduction: string;
 }
 
+/** 新增歌曲评论请求体（后端 CommentSongDTO） */
+export interface AddSongCommentRequest {
+  songId: number;
+  content: string;
+}
+
+/** 新增歌单评论请求体（后端 CommentPlaylistDTO） */
+export interface AddPlaylistCommentRequest {
+  playlistId: number;
+  content: string;
+}
+
 export interface AddCommentRequest {
-  playlistId?: number;
   songId?: number;
+  playlistId?: number;
   content: string;
 }
 
@@ -172,7 +174,8 @@ export interface FeedbackRequest {
   content: string;
 }
 
-// ========== 查询条件 ==========
+// ========== 查询条件（字段名与后端 DTO 一致） ==========
+
 export interface PageQuery {
   pageNum: number;
   pageSize: number;
@@ -184,8 +187,9 @@ export interface SongQuery extends PageQuery {
   album?: string;
 }
 
+/** 后端字段为 artistName（不是 name） */
 export interface ArtistQuery extends PageQuery {
-  name?: string;
+  artistName?: string;
   gender?: number;
   area?: string;
 }
@@ -195,26 +199,38 @@ export interface PlaylistQuery extends PageQuery {
   style?: string;
 }
 
+/** URL 查询参数（显式声明，满足 ArkTS 对象字面量规范） */
+export interface UrlParams {
+  email?: string;
+  songId?: string;
+  playlistId?: string;
+  content?: string;
+  quality?: string;
+  level?: string;
+}
+
 // ========== 网络请求配置 ==========
+
+
 export interface RequestConfig {
   url: string;
   method: string;
-  params?: Record<string, string>;
+  params?: UrlParams;
   data?: object;
   headers?: Record<string, string>;
   timeout?: number;
 }
 
-// 页面导航参数
+/** 页面导航参数 */
 export interface NavParams {
   playlistId?: number;
   artistId?: number;
   songId?: number;
-  playlistName?: string;
   rankType?: string;
 }
 
-// ========== 播放器状态 ==========
+// ========== 播放器枚举 ==========
+
 export enum PlayMode {
   ORDER = 0,
   SHUFFLE = 1,
@@ -231,7 +247,7 @@ export enum PlayerState {
   ERROR = 5
 }
 
-// 通用工具：判断是否成功响应
+/** 业务成功码 */
 export function isSuccess(code: number): boolean {
   return code === 0;
 }

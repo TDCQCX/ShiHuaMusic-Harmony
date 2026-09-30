@@ -1,10 +1,13 @@
 /**
- * 歌手列表（性别/地区筛选 + 搜索 + 网格）
+ * 歌手列表：搜索 + 性别/地区筛选 + 网格 + 分页加载
  */
+import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { ThemeUtil } from '../../utils/ThemeUtil';
 import { Artist, ArtistQuery } from '../../types/common';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 
@@ -16,22 +19,29 @@ interface FilterOption {
 @Entry
 @Component
 struct ArtistListPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State artists: Artist[] = [];
-  @State searchKeyword: string = '';
-  @State selectedGender: string = '-1';
-  @State selectedArea: string = '-1';
+  @State keyword: string = '';
+  @State gender: string = '-1';
+  @State area: string = '-1';
   @State isLoading: boolean = true;
   @State loadingMore: boolean = false;
   @State total: number = 0;
 
   private currentPage: number = 1;
-  private readonly pageSize: number = 20;
+  private readonly PAGE_SIZE: number = 20;
+
   private genderOptions: FilterOption[] = [
     { label: '全部', value: '-1' },
     { label: '男歌手', value: '0' },
     { label: '女歌手', value: '1' },
     { label: '组合/乐队', value: '2' }
   ];
+
   private areaOptions: FilterOption[] = [
     { label: '全部', value: '-1' },
     { label: '中国', value: '中国' },
@@ -41,21 +51,21 @@ struct ArtistListPage {
   ];
 
   aboutToAppear(): void {
-    this.loadArtists(true);
+    this.load(true);
   }
 
   private buildQuery(pageNum: number): ArtistQuery {
-    const query: ArtistQuery = {
+    return {
       pageNum: pageNum,
-      pageSize: this.pageSize,
-      name: this.searchKeyword ? this.searchKeyword : undefined,
-      gender: this.selectedGender === '-1' ? undefined : Number(this.selectedGender),
-      area: this.selectedArea === '-1' ? undefined : this.selectedArea
+      pageSize: this.PAGE_SIZE,
+      // 后端字段为 artistName
+      artistName: this.keyword.length > 0 ? this.keyword : undefined,
+      gender: this.gender === '-1' ? undefined : Number(this.gender),
+      area: this.area === '-1' ? undefined : this.area
     };
-    return query;
   }
 
-  private async loadArtists(reset: boolean): Promise<void> {
+  private async load(reset: boolean): Promise<void> {
     if (reset) {
       this.isLoading = true;
       this.currentPage = 1;
@@ -66,18 +76,10 @@ struct ArtistListPage {
       const result = await ApiService.getAllArtists(this.buildQuery(this.currentPage));
       if (result.code === 0 && result.data) {
         this.total = result.data.total;
-        if (reset) {
-          this.artists = result.data.items;
-        } else {
-          const merged = this.artists.concat(result.data.items);
-          this.artists = merged;
-        }
-        if (result.data.items.length === this.pageSize) {
-          this.currentPage++;
-        }
+        this.artists = reset ? result.data.items : this.artists.concat(result.data.items);
       }
     } catch (error) {
-      console.error('加载歌手列表失败:', error);
+      console.error('加载歌手失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
       this.loadingMore = false;
@@ -85,114 +87,90 @@ struct ArtistListPage {
   }
 
   private onFilterChange(): void {
-    this.loadArtists(true);
+    this.load(true);
   }
 
-  private goToDetail(artist: Artist): void {
-    NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId });
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text('歌手')
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Text('')
-          .width(24)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: '歌手' })
 
       Row() {
         Image($r('app.media.search'))
           .width(16)
           .height(16)
+          .opacity(0.5)
           .margin({ left: 12 })
-        TextInput({ placeholder: '搜索歌手', text: this.searchKeyword })
+        TextInput({ placeholder: '搜索歌手', text: this.keyword })
           .layoutWeight(1)
+          .height(42)
           .backgroundColor(Color.Transparent)
           .fontSize(ThemeUtil.getFontSize('sm'))
-          .onChange((value: string) => {
-            this.searchKeyword = value;
-          })
+          .padding({ left: 8, right: 8 })
+          .onChange((value: string) => this.keyword = value)
           .onSubmit(() => this.onFilterChange())
-        if (this.searchKeyword.length > 0) {
+        if (this.keyword.length > 0) {
           Image($r('app.media.clear'))
             .width(16)
             .height(16)
-            .margin({ right: 8 })
+            .margin({ right: 12 })
             .onClick(() => {
-              this.searchKeyword = '';
+              this.keyword = '';
               this.onFilterChange();
             })
         }
       }
       .width('100%')
-      .height(44)
+      .height(42)
       .backgroundColor(ThemeUtil.getColor('surface'))
+      .borderRadius(ThemeUtil.getBorderRadius('full'))
+      .margin({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .margin({ bottom: ThemeUtil.getSpacing('md') })
 
-      Scroll() {
-        Column() {
-          this.buildFilterRow('歌手类型', this.genderOptions, this.selectedGender, (value: string) => {
-            this.selectedGender = value;
-            this.onFilterChange();
-          })
-          this.buildFilterRow('地区类型', this.areaOptions, this.selectedArea, (value: string) => {
-            this.selectedArea = value;
-            this.onFilterChange();
-          })
-        }
-        .width('100%')
-      }
-      .scrollBar(BarState.Off)
-      .height(140)
-      .backgroundColor(ThemeUtil.getColor('surface'))
-      .margin({ bottom: ThemeUtil.getSpacing('sm') })
+      this.buildFilterRow(this.genderOptions, true)
+      this.buildFilterRow(this.areaOptions, false)
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
       } else if (this.artists.length === 0) {
-        EmptyView({ message: '暂无歌手', subMessage: '试试其他筛选条件' })
+        EmptyView({ message: '没有找到歌手', subMessage: '换个筛选条件试试' })
           .layoutWeight(1)
       } else {
         Grid() {
           ForEach(this.artists, (artist: Artist) => {
             GridItem() {
               Column() {
-                Image(artist.avatar ? artist.avatar : $r('app.media.default_avatar'))
+                Image(SafeUtil.image(artist.avatar, $r('app.media.default_avatar')))
                   .width(80)
                   .height(80)
                   .borderRadius(ThemeUtil.getBorderRadius('full'))
                   .objectFit(ImageFit.Cover)
-                  .backgroundColor(ThemeUtil.getColor('surface'))
+                  .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+                  .shadow(ThemeUtil.elevation(1))
                 Text(artist.artistName)
                   .fontSize(ThemeUtil.getFontSize('xs'))
                   .fontColor(ThemeUtil.getColor('textPrimary'))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .margin({ top: ThemeUtil.getSpacing('xs') })
+                  .margin({ top: ThemeUtil.getSpacing('sm') })
               }
               .width('100%')
-              .onClick(() => this.goToDetail(artist))
+              .onClick(() => NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId }))
             }
           }, (artist: Artist) => artist.artistId.toString())
         }
@@ -200,22 +178,23 @@ struct ArtistListPage {
         .columnsTemplate('1fr 1fr 1fr')
         .columnsGap(ThemeUtil.getSpacing('md'))
         .rowsGap(ThemeUtil.getSpacing('lg'))
-        .padding(ThemeUtil.getSpacing('md'))
+        .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: Layout.PAGE_BOTTOM_INSET })
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
           if (!this.isLoading && !this.loadingMore && this.artists.length < this.total) {
-            this.loadArtists(false);
+            this.currentPage++;
+            this.load(false);
           }
         })
       }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
 
-      if (this.loadingMore) {
-        LoadingProgress()
-          .width(24)
-          .height(24)
-          .color(ThemeUtil.getColor('primary'))
-          .margin({ top: 8, bottom: 8 })
-      }
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')
@@ -223,34 +202,38 @@ struct ArtistListPage {
   }
 
   @Builder
-  private buildFilterRow(title: string, options: FilterOption[], selected: string, onSelect: (value: string) => void) {
-    Column() {
-      Text(title)
-        .fontSize(ThemeUtil.getFontSize('sm'))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(ThemeUtil.getColor('textPrimary'))
-        .width('100%')
-        .padding({ left: ThemeUtil.getSpacing('md') })
-        .margin({ bottom: ThemeUtil.getSpacing('xs') })
-      Scroll() {
-        Row() {
-          ForEach(options, (option: FilterOption) => {
-            Text(option.label)
-              .fontSize(ThemeUtil.getFontSize('xs'))
-              .fontColor(selected === option.value ? ThemeUtil.getColor('onPrimary') : ThemeUtil.getColor('textSecondary'))
-              .backgroundColor(selected === option.value ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('background'))
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 6, bottom: 6 })
-              .borderRadius(ThemeUtil.getBorderRadius('full'))
-              .margin({ right: ThemeUtil.getSpacing('sm') })
-              .onClick(() => onSelect(option.value))
-          }, (option: FilterOption) => option.value)
-        }
-        .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+  private buildFilterRow(options: FilterOption[], isGender: boolean) {
+    Scroll() {
+      Row({ space: ThemeUtil.getSpacing('sm') }) {
+        ForEach(options, (option: FilterOption) => {
+          Text(option.label)
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(this.isSelected(option.value, isGender)
+              ? ThemeUtil.getColor('onPrimary') : ThemeUtil.getColor('textSecondary'))
+            .backgroundColor(this.isSelected(option.value, isGender)
+              ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('surface'))
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 7, bottom: 7 })
+            .borderRadius(ThemeUtil.getBorderRadius('full'))
+            .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+            .onClick(() => {
+              if (isGender) {
+                this.gender = option.value;
+              } else {
+                this.area = option.value;
+              }
+              this.onFilterChange();
+            })
+        }, (option: FilterOption) => option.value)
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
     }
     .width('100%')
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
     .margin({ bottom: ThemeUtil.getSpacing('sm') })
+  }
+
+  private isSelected(value: string, isGender: boolean): boolean {
+    return isGender ? this.gender === value : this.area === value;
   }
 }

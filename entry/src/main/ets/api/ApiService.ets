@@ -1,33 +1,46 @@
 /**
- * API 服务层（对齐 music-client src/api/system.ts 全部接口）
+ * API 服务层
+ *
+ * 路径与请求体严格对齐 music-server 的 Controller：
+ * - /user/*      UserController
+ * - /banner/*    BannerController
+ * - /song/*      SongController
+ * - /artist/*    ArtistController
+ * - /playlist/*  PlaylistController
+ * - /favorite/*  UserFavoriteController
+ * - /comment/*   CommentController
+ * - /feedback/addFeedback
+ *
+ * 注意：resetUserPassword、likeComment、cancelLikeComment 等接口在后端是
+ * @PatchMapping，由 HttpUtil 通过 rcp 发送真正的 PATCH 请求。
  */
 import { HttpUtil } from '../utils/HttpUtil';
 import {
+  AddPlaylistCommentRequest,
+  AddSongCommentRequest,
   ApiResult,
   Artist,
   ArtistDetail,
   ArtistQuery,
   Banner,
-  FavoritePlaylist,
+  LoginRequest,
   PageData,
+  Playlist,
   PlaylistDetail,
   PlaylistQuery,
-  RecommendedPlaylist,
+  RegisterRequest,
+  ResetPasswordRequest,
   Song,
   SongDetail,
   SongQuery,
-  SongUrlItem,
-  UserInfo,
-  LoginRequest,
-  RegisterRequest,
-  ResetPasswordRequest,
   UpdateUserInfoRequest,
-  AddCommentRequest,
-  FeedbackRequest
+  UserInfo
 } from '../types/common';
 
 export class ApiService {
   // ========== 用户 ==========
+
+  /** 登录，成功时 data 为 token 字符串 */
   static login(data: LoginRequest): Promise<ApiResult<string>> {
     return HttpUtil.post<string>('/user/login', data);
   }
@@ -37,13 +50,14 @@ export class ApiService {
   }
 
   static sendVerificationCode(email: string): Promise<ApiResult<object>> {
-    return HttpUtil.get<object>('/user/sendVerificationCode?email=' + encodeURIComponent(email));
+    return HttpUtil.get<object>('/user/sendVerificationCode', { email: email });
   }
 
   static register(data: RegisterRequest): Promise<ApiResult<object>> {
     return HttpUtil.post<object>('/user/register', data);
   }
 
+  /** PATCH /user/resetUserPassword */
   static resetPassword(data: ResetPasswordRequest): Promise<ApiResult<object>> {
     return HttpUtil.patch<object>('/user/resetUserPassword', data);
   }
@@ -61,14 +75,17 @@ export class ApiService {
   }
 
   // ========== 内容 ==========
+
   static getBanner(): Promise<ApiResult<Banner[]>> {
     return HttpUtil.get<Banner[]>('/banner/getBannerList');
   }
 
-  static getRecommendedPlaylists(): Promise<ApiResult<RecommendedPlaylist[]>> {
-    return HttpUtil.get<RecommendedPlaylist[]>('/playlist/getRecommendedPlaylists');
+  /** 推荐歌单（未登录返回随机 10 个） */
+  static getRecommendedPlaylists(): Promise<ApiResult<Playlist[]>> {
+    return HttpUtil.get<Playlist[]>('/playlist/getRecommendedPlaylists');
   }
 
+  /** 推荐歌曲（固定 20 首） */
   static getRecommendedSongs(): Promise<ApiResult<Song[]>> {
     return HttpUtil.get<Song[]>('/song/getRecommendedSongs');
   }
@@ -81,16 +98,21 @@ export class ApiService {
     return HttpUtil.get<SongDetail>('/song/getSongDetail/' + id.toString());
   }
 
+  /** 后端 DTO 字段为 artistName（不是 name） */
   static getAllArtists(query: ArtistQuery): Promise<ApiResult<PageData<Artist>>> {
     return HttpUtil.post<PageData<Artist>>('/artist/getAllArtists', query);
+  }
+
+  static getRandomArtists(): Promise<ApiResult<Artist[]>> {
+    return HttpUtil.get<Artist[]>('/artist/getRandomArtists');
   }
 
   static getArtistDetail(id: number): Promise<ApiResult<ArtistDetail>> {
     return HttpUtil.get<ArtistDetail>('/artist/getArtistDetail/' + id.toString());
   }
 
-  static getAllPlaylists(query: PlaylistQuery): Promise<ApiResult<PageData<RecommendedPlaylist>>> {
-    return HttpUtil.post<PageData<RecommendedPlaylist>>('/playlist/getAllPlaylists', query);
+  static getAllPlaylists(query: PlaylistQuery): Promise<ApiResult<PageData<Playlist>>> {
+    return HttpUtil.post<PageData<Playlist>>('/playlist/getAllPlaylists', query);
   }
 
   static getPlaylistDetail(id: number): Promise<ApiResult<PlaylistDetail>> {
@@ -98,44 +120,52 @@ export class ApiService {
   }
 
   // ========== 收藏 ==========
+
   static getFavoriteSongs(query: SongQuery): Promise<ApiResult<PageData<Song>>> {
     return HttpUtil.post<PageData<Song>>('/favorite/getFavoriteSongs', query);
   }
 
   static collectSong(songId: number): Promise<ApiResult<object>> {
-    return HttpUtil.post<object>('/favorite/collectSong?songId=' + songId.toString());
+    return HttpUtil.post<object>('/favorite/collectSong', undefined, { songId: songId.toString() });
   }
 
   static cancelCollectSong(songId: number): Promise<ApiResult<object>> {
-    return HttpUtil.delete<object>('/favorite/cancelCollectSong?songId=' + songId.toString());
+    return HttpUtil.delete<object>('/favorite/cancelCollectSong', { songId: songId.toString() });
   }
 
-  static getFavoritePlaylists(): Promise<ApiResult<PageData<FavoritePlaylist>>> {
-    const query = { pageNum: 1, pageSize: 50 } as PlaylistQuery;
-    return HttpUtil.post<PageData<FavoritePlaylist>>('/favorite/getFavoritePlaylists', query);
+  /** 收藏的歌单（需要登录态） */
+  static getFavoritePlaylists(query: PlaylistQuery): Promise<ApiResult<PageData<Playlist>>> {
+    return HttpUtil.post<PageData<Playlist>>('/favorite/getFavoritePlaylists', query);
   }
 
   static collectPlaylist(playlistId: number): Promise<ApiResult<object>> {
-    return HttpUtil.post<object>('/favorite/collectPlaylist?playlistId=' + playlistId.toString());
+    return HttpUtil.post<object>('/favorite/collectPlaylist', undefined, { playlistId: playlistId.toString() });
   }
 
   static cancelCollectPlaylist(playlistId: number): Promise<ApiResult<object>> {
-    return HttpUtil.delete<object>('/favorite/cancelCollectPlaylist?playlistId=' + playlistId.toString());
+    return HttpUtil.delete<object>('/favorite/cancelCollectPlaylist', { playlistId: playlistId.toString() });
   }
 
   // ========== 评论 ==========
-  static addSongComment(data: AddCommentRequest): Promise<ApiResult<object>> {
-    return HttpUtil.post<object>('/comment/addSongComment', data);
+
+  /** 请求体为 { songId, content } */
+  static addSongComment(songId: number, content: string): Promise<ApiResult<object>> {
+    const body: AddSongCommentRequest = { songId: songId, content: content };
+    return HttpUtil.post<object>('/comment/addSongComment', body);
   }
 
-  static addPlaylistComment(data: AddCommentRequest): Promise<ApiResult<object>> {
-    return HttpUtil.post<object>('/comment/addPlaylistComment', data);
+  /** 请求体为 { playlistId, content } */
+  static addPlaylistComment(playlistId: number, content: string): Promise<ApiResult<object>> {
+    const body: AddPlaylistCommentRequest = { playlistId: playlistId, content: content };
+    return HttpUtil.post<object>('/comment/addPlaylistComment', body);
   }
 
+  /** PATCH /comment/likeComment/{id} */
   static likeComment(commentId: number): Promise<ApiResult<object>> {
     return HttpUtil.patch<object>('/comment/likeComment/' + commentId.toString());
   }
 
+  /** PATCH /comment/cancelLikeComment/{id} */
   static cancelLikeComment(commentId: number): Promise<ApiResult<object>> {
     return HttpUtil.patch<object>('/comment/cancelLikeComment/' + commentId.toString());
   }
@@ -145,12 +175,9 @@ export class ApiService {
   }
 
   // ========== 反馈 ==========
-  static addFeedback(data: FeedbackRequest): Promise<ApiResult<object>> {
-    return HttpUtil.post<object>('/feedback/addFeedback?content=' + encodeURIComponent(data.content));
-  }
 
-  // ========== 播放 ==========
-  static getSongUrl(id: string, quality: string): Promise<ApiResult<SongUrlItem[]>> {
-    return HttpUtil.get<SongUrlItem[]>('song/url/v1?id=' + id + '&level=' + quality);
+  /** 后端使用 @RequestParam("content") */
+  static addFeedback(content: string): Promise<ApiResult<object>> {
+    return HttpUtil.post<object>('/feedback/addFeedback', undefined, { content: content });
   }
 }

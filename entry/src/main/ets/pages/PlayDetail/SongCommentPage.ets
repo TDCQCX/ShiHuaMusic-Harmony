@@ -1,190 +1,184 @@
 /**
- * 歌曲评论（独立页面）
+ * 歌曲评论
  */
+import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
-import { AddCommentRequest, Comment, NavParams } from '../../types/common';
+import { Comment, NavParams } from '../../types/common';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 
 @Entry
 @Component
 struct SongCommentPage {
-  @State songId: number = 0;
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State comments: Comment[] = [];
-  @State commentContent: string = '';
+  @State input: string = '';
   @State isLoading: boolean = true;
+  @State submitting: boolean = false;
 
+  private songId: number = 0;
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
 
   aboutToAppear(): void {
     const params = NavUtil.getParams() as NavParams;
-    if (params && params.songId !== undefined) {
+    if (params !== null && params !== undefined && params.songId !== undefined) {
       this.songId = params.songId;
     }
-    this.loadComments();
+    this.load();
   }
 
-  private async loadComments(): Promise<void> {
-    if (this.songId <= 0) {
-      this.isLoading = false;
-      return;
-    }
+  private async load(): Promise<void> {
+    this.isLoading = true;
     try {
       const result = await ApiService.getSongDetail(this.songId);
       if (result.code === 0 && result.data) {
         this.comments = result.data.comments;
       }
     } catch (error) {
-      console.error('加载评论失败:', error);
+      console.error('加载评论失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
     }
   }
 
-  private async submitComment(): Promise<void> {
+  private async submit(): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    const content = this.commentContent.trim();
-    if (!content) {
+    const content: string = this.input.trim();
+    if (content.length === 0) {
+      return;
+    }
+    this.submitting = true;
+    try {
+      const result = await ApiService.addSongComment(this.songId, content);
+      if (result.code === 0) {
+        this.input = '';
+        await this.load();
+      }
+    } catch (error) {
+      console.error('发表评论失败: ' + JSON.stringify(error));
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private async like(comment: Comment): Promise<void> {
+    if (!this.globalData.getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
       return;
     }
     try {
-      const request: AddCommentRequest = {
-        songId: this.songId,
-        content: content
-      };
-      const result = await ApiService.addSongComment(request);
-      if (result.code === 0) {
-        this.commentContent = '';
-        await this.loadComments();
-      }
+      await ApiService.likeComment(comment.commentId);
+      await this.load();
     } catch (error) {
-      console.error('发布评论失败:', error);
+      console.error('点赞失败: ' + JSON.stringify(error));
     }
   }
 
-  private likeComment(comment: Comment): void {
-    if (!this.globalData.getIsLoggedIn()) {
-      NavUtil.push('pages/Login/LoginPage');
-      return;
-    }
-    ApiService.likeComment(comment.commentId).then((result) => {
-      if (result.code === 0) {
-        this.loadComments();
-      }
-    });
-  }
-
-  private deleteComment(comment: Comment): void {
-    ApiService.deleteComment(comment.commentId).then((result) => {
-      if (result.code === 0) {
-        this.loadComments();
-      }
-    });
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text('歌曲评论')
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Text('')
-          .width(24)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: '歌曲评论' })
 
       Column() {
-        TextArea({ placeholder: '说点什么吧', text: this.commentContent })
+        TextArea({ placeholder: '说点什么吧', text: this.input })
           .width('100%')
-          .height(72)
+          .height(78)
           .backgroundColor(ThemeUtil.getColor('surface'))
-          .borderRadius(ThemeUtil.getBorderRadius('sm'))
-          .onChange((value: string) => {
-            this.commentContent = value;
-          })
-        Button('发布')
-          .width(100)
-          .height(36)
-          .fontSize(ThemeUtil.getFontSize('sm'))
-          .fontColor(ThemeUtil.getColor('onPrimary'))
-          .backgroundColor(ThemeUtil.getColor('primary'))
-          .borderRadius(ThemeUtil.getBorderRadius('full'))
-          .margin({ top: ThemeUtil.getSpacing('sm') })
-          .enabled(this.commentContent.trim().length > 0)
-          .onClick(() => this.submitComment())
+          .borderRadius(ThemeUtil.getBorderRadius('md'))
+          .onChange((value: string) => this.input = value)
+
+        Row() {
+          Blank()
+          Button(this.submitting ? '发布中' : '发布')
+            .height(36)
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontColor(ThemeUtil.getColor('onPrimary'))
+            .backgroundColor(ThemeUtil.getColor('primary'))
+            .borderRadius(ThemeUtil.getBorderRadius('full'))
+            .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
+            .enabled(!this.submitting && this.input.trim().length > 0)
+            .onClick(() => this.submit())
+        }
+        .width('100%')
+        .margin({ top: ThemeUtil.getSpacing('sm') })
       }
       .width('100%')
-      .padding(ThemeUtil.getSpacing('md'))
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
       } else if (this.comments.length === 0) {
-        EmptyView({ message: '暂无评论', subMessage: '快来抢沙发吧~' })
+        EmptyView({ message: '还没有评论', subMessage: '来抢沙发吧' })
           .layoutWeight(1)
       } else {
         List() {
           ForEach(this.comments, (comment: Comment) => {
             ListItem() {
               Row() {
-                Image(comment.userAvatar ? comment.userAvatar : $r('app.media.default_avatar'))
-                  .width(40)
-                  .height(40)
+                Image(SafeUtil.image(comment.userAvatar, $r('app.media.default_avatar')))
+                  .width(42)
+                  .height(42)
                   .borderRadius(ThemeUtil.getBorderRadius('full'))
                   .objectFit(ImageFit.Cover)
-                  .margin({ right: ThemeUtil.getSpacing('md') })
+                  .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
                 Column() {
-                  Row() {
-                    Text(comment.username)
-                      .fontSize(ThemeUtil.getFontSize('sm'))
-                      .fontColor(ThemeUtil.getColor('primary'))
-                    Blank()
-                    Text(comment.likeCount.toString())
-                      .fontSize(ThemeUtil.getFontSize('xs'))
-                      .fontColor(ThemeUtil.getColor('textHint'))
-                      .onClick(() => this.likeComment(comment))
-                    Text('删除')
-                      .fontSize(ThemeUtil.getFontSize('xs'))
-                      .fontColor(ThemeUtil.getColor('error'))
-                      .margin({ left: ThemeUtil.getSpacing('md') })
-                      .onClick(() => this.deleteComment(comment))
-                  }
-                  .width('100%')
+                  Text(comment.username)
+                    .fontSize(ThemeUtil.getFontSize('sm'))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(ThemeUtil.getColor('primary'))
                   Text(comment.content)
                     .fontSize(ThemeUtil.getFontSize('sm'))
                     .fontColor(ThemeUtil.getColor('textPrimary'))
-                    .margin({ top: 4 })
-                  Text(comment.createTime)
-                    .fontSize(ThemeUtil.getFontSize('xs'))
-                    .fontColor(ThemeUtil.getColor('textHint'))
-                    .margin({ top: 4 })
+                    .margin({ top: 5 })
+                  Row() {
+                    Text(comment.createTime)
+                      .fontSize(ThemeUtil.getFontSize('xs'))
+                      .fontColor(ThemeUtil.getColor('textHint'))
+                    Blank()
+                    Row({ space: 4 }) {
+                      Image($r('app.media.comment'))
+                        .width(13)
+                        .height(13)
+                        .opacity(0.55)
+                      Text(comment.likeCount.toString())
+                        .fontSize(ThemeUtil.getFontSize('xs'))
+                        .fontColor(ThemeUtil.getColor('textHint'))
+                    }
+                    .onClick(() => this.like(comment))
+                  }
+                  .width('100%')
+                  .margin({ top: 6 })
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
+                .margin({ left: ThemeUtil.getSpacing('sm') })
               }
               .width('100%')
               .padding(ThemeUtil.getSpacing('md'))
@@ -193,8 +187,16 @@ struct SongCommentPage {
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
       }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
+
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')

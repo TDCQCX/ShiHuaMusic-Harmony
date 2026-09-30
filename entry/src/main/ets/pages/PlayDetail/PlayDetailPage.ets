@@ -1,32 +1,43 @@
 /**
- * 全屏播放页（黑胶唱片 + 歌曲信息 + 底部固定控制区）
+ * 全屏播放页
+ *
+ * 视觉：渐变背景 + 旋转黑胶唱片 + 动态频谱 + 底部控制区
+ * 交互：进度拖动、播放/暂停、上一首/下一首、循环模式、收藏、评论
  */
+import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
 import { FormatUtil } from '../../utils/FormatUtil';
-import { PlayMode, PlayerState, SongDetail, TrackModel } from '../../types/common';
+import { PlayMode, TrackModel } from '../../types/common';
+import { NavBar } from '../../components/common/NavBar';
 import { LoadingView } from '../../components/common/LoadingView';
 
 @Entry
 @Component
 struct PlayDetailPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State currentTrack: TrackModel | null = null;
   @State isPlaying: boolean = false;
   @State progress: number = 0;
   @State duration: number = 0;
   @State playMode: PlayMode = PlayMode.ORDER;
-  @State songDetail: SongDetail | null = null;
-  @State rotateAngle: number = 0;
   @State likeStatus: number = 0;
-  @State barHeights: number[] = [];
+  @State rotateAngle: number = 0;
+  @State barSeed: number = 7;
   @State spectrumTick: number = 0;
+  @State dragging: boolean = false;
+  @State dragValue: number = 0;
 
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
-  private rotationTimer: number = -1;
+  private rotateTimer: number = -1;
   private spectrumTimer: number = -1;
 
   private playListener: (isPlaying: boolean) => void = (isPlaying: boolean) => {
@@ -39,24 +50,22 @@ struct PlayDetailPage {
       this.stopSpectrum();
     }
   };
+
   private progressListener: (currentTime: number, duration: number) => void = (currentTime: number, duration: number) => {
-    this.progress = currentTime;
     this.duration = duration;
-  };
-  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel, index: number) => {
-    this.currentTrack = track;
-    this.likeStatus = track.likeStatus;
-    // 每首歌生成不同的频谱基线
-    this.barSeed = this.getSeed(track.id);
-    this.barHeights = this.generateBars(this.barSeed);
-    this.loadSongDetail(track.id);
-  };
-  private stateListener: (state: PlayerState) => void = (state: PlayerState) => {
-    if (state === PlayerState.COMPLETED) {
-      this.audioManager.next();
+    if (!this.dragging) {
+      this.progress = currentTime;
     }
   };
-  private playModeListener: (mode: PlayMode) => void = (mode: PlayMode) => {
+
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrack = track;
+    this.likeStatus = track.likeStatus;
+    this.barSeed = this.seedOf(track.id);
+    this.progress = 0;
+  };
+
+  private modeListener: (mode: PlayMode) => void = (mode: PlayMode) => {
     this.playMode = mode;
   };
 
@@ -64,23 +73,20 @@ struct PlayDetailPage {
     this.audioManager.onPlay(this.playListener);
     this.audioManager.onProgress(this.progressListener);
     this.audioManager.onTrackChange(this.trackListener);
-    this.audioManager.onState(this.stateListener);
-    this.audioManager.onPlayMode(this.playModeListener);
-    const track = this.audioManager.getCurrentTrack();
-    if (track) {
+    this.audioManager.onPlayMode(this.modeListener);
+    const track: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (track !== null) {
       this.currentTrack = track;
       this.likeStatus = track.likeStatus;
-      this.isPlaying = this.audioManager.isPlaying();
-      this.playMode = this.audioManager.getPlayMode();
-      // 生成当前歌曲的频谱基线（避免进入页面时频谱为空）
-      this.barSeed = this.getSeed(track.id);
-      this.barHeights = this.generateBars(this.barSeed);
-      // 进入时若已在播放，立即开始旋转
-      if (this.isPlaying) {
-        this.startRotation();
-        this.startSpectrum();
-      }
-      this.loadSongDetail(track.id);
+      this.barSeed = this.seedOf(track.id);
+      this.duration = this.audioManager.getDuration();
+      this.progress = this.audioManager.getCurrentTime();
+    }
+    this.playMode = this.audioManager.getPlayMode();
+    this.isPlaying = this.audioManager.isPlaying();
+    if (this.isPlaying) {
+      this.startRotation();
+      this.startSpectrum();
     }
   }
 
@@ -88,56 +94,25 @@ struct PlayDetailPage {
     this.audioManager.offPlay(this.playListener);
     this.audioManager.offProgress(this.progressListener);
     this.audioManager.offTrackChange(this.trackListener);
-    this.audioManager.offState(this.stateListener);
-    this.audioManager.offPlayMode(this.playModeListener);
+    this.audioManager.offPlayMode(this.modeListener);
     this.stopRotation();
     this.stopSpectrum();
   }
 
-  @State barSeed: number = 0;
-
   private startRotation(): void {
-    if (this.rotationTimer !== -1) {
+    if (this.rotateTimer !== -1) {
       return;
     }
-    this.rotationTimer = setInterval(() => {
-      this.rotateAngle = (this.rotateAngle + 0.3) % 360;
-    }, 30);
+    this.rotateTimer = setInterval(() => {
+      this.rotateAngle = (this.rotateAngle + 0.35) % 360;
+    }, 40);
   }
 
   private stopRotation(): void {
-    if (this.rotationTimer !== -1) {
-      clearInterval(this.rotationTimer);
-      this.rotationTimer = -1;
+    if (this.rotateTimer !== -1) {
+      clearInterval(this.rotateTimer);
+      this.rotateTimer = -1;
     }
-  }
-
-  /**
-   * 根据歌曲 id 生成频谱种子（每首歌不同）
-   */
-  private getSeed(id: string): number {
-    let hash: number = 0;
-    for (let i = 0; i < id.length; i++) {
-      hash = (hash * 31 + id.charCodeAt(i)) % 100000;
-    }
-    return hash > 0 ? hash : 7;
-  }
-
-  /**
-   * 生成频谱基线：钟形分布（中间高、两侧低），每首歌种子不同
-   */
-  private generateBars(seed: number): number[] {
-    const count: number = 26;
-    const bars: number[] = [];
-    let s: number = seed;
-    for (let i = 0; i < count; i++) {
-      s = (s * 9301 + 49297) % 233280;
-      // 钟形形状（两端 0.25、中间 0.95）+ 每首歌的种子扰动
-      const bell: number = 0.25 + 0.70 * Math.sin(Math.PI * i / (count - 1));
-      const jitter: number = 0.75 + 0.50 * (s / 233280);
-      bars.push(Math.max(0.12, Math.min(1, bell * jitter)));
-    }
-    return bars;
   }
 
   private startSpectrum(): void {
@@ -145,9 +120,8 @@ struct PlayDetailPage {
       return;
     }
     this.spectrumTimer = setInterval(() => {
-      // @State 数字驱动 build 重跑，逐条重新计算高度（绕开 ForEach 复用不更新的问题）
       this.spectrumTick++;
-    }, 80);
+    }, 90);
   }
 
   private stopSpectrum(): void {
@@ -157,31 +131,23 @@ struct PlayDetailPage {
     }
   }
 
-  private async loadSongDetail(id: string): Promise<void> {
-    try {
-      const result = await ApiService.getSongDetail(Number(id));
-      if (result.code === 0 && result.data) {
-        this.songDetail = result.data;
-      }
-    } catch (error) {
-      console.error('加载歌曲详情失败:', error);
+  private seedOf(id: string): number {
+    let hash: number = 0;
+    for (let i = 0; i < id.length; i++) {
+      hash = (hash * 31 + id.charCodeAt(i)) % 100000;
     }
+    return hash > 0 ? hash : 7;
   }
 
-  private onSliderChange(value: number, mode: SliderChangeMode): void {
-    if (mode === SliderChangeMode.Moving) {
-      this.progress = value;
-    } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-      this.audioManager.seekTo(value);
-    }
+  /** 频谱高度：中间高两侧低的钟形分布，叠加逐帧波动 */
+  private barHeight(index: number, total: number): number {
+    const center: number = (total - 1) / 2;
+    const bell: number = 1 - 0.55 * Math.abs(index - center) / center;
+    const wave: number = 0.55 + 0.45 * Math.abs(Math.sin(this.spectrumTick * 0.16 + index * 0.85 + this.barSeed * 0.01));
+    return Math.max(4, 54 * bell * wave);
   }
 
-  private togglePlayMode(): void {
-    const newMode = AudioManager.nextMode(this.playMode);
-    this.audioManager.setPlayMode(newMode);
-  }
-
-  private getPlayModeIcon(): Resource {
+  private modeIcon(): Resource {
     switch (this.playMode) {
       case PlayMode.SHUFFLE:
         return $r('sys.symbol.shuffle');
@@ -196,267 +162,241 @@ struct PlayDetailPage {
   }
 
   private async toggleLike(): Promise<void> {
-    const track = this.currentTrack;
-    if (!track) {
+    const track: TrackModel | null = this.currentTrack;
+    if (track === null) {
       return;
     }
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    const songId = Number(track.id);
+    const songId: number = Number(track.id);
+    const nextStatus: number = this.likeStatus === 1 ? 0 : 1;
     try {
-      if (this.likeStatus === 1) {
-        const result = await ApiService.cancelCollectSong(songId);
-        if (result.code === 0) {
-          this.audioManager.setLikeStatus(songId, 0);
-        }
-      } else {
-        const result = await ApiService.collectSong(songId);
-        if (result.code === 0) {
-          this.audioManager.setLikeStatus(songId, 1);
-        }
+      const result = nextStatus === 1
+        ? await ApiService.collectSong(songId)
+        : await ApiService.cancelCollectSong(songId);
+      if (result.code === 0) {
+        this.likeStatus = nextStatus;
+        this.audioManager.setLikeStatus(songId, nextStatus);
       }
     } catch (error) {
-      console.error('收藏操作失败:', error);
+      console.error('收藏失败: ' + JSON.stringify(error));
     }
   }
 
-  private goToComments(): void {
-    if (this.currentTrack) {
-      NavUtil.push('pages/PlayDetail/SongCommentPage', { songId: Number(this.currentTrack.id) });
-    }
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
     Column() {
-      // 顶部：返回 + 居中歌名
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text(this.currentTrack ? this.currentTrack.title : '')
-          .fontSize(ThemeUtil.getFontSize('md'))
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Blank()
-        Text('')
-          .width(24)
-      }
-      .width('100%')
-      .height(52)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      NavBar({ title: this.currentTrack !== null ? this.currentTrack.title : '播放' })
 
-      if (!this.currentTrack) {
-        LoadingView()
+      if (this.currentTrack === null) {
+        LoadingView({ message: '暂无播放内容' })
           .layoutWeight(1)
       } else {
-        // 中间内容区（固定，不滚动）
         Column() {
-          Stack() {
-            Circle()
-              .width(220)
-              .height(220)
-              .fill(ThemeUtil.getColor('surface'))
-              .stroke(ThemeUtil.getColor('textHint'))
-              .strokeWidth(3)
-            Circle()
-              .width(14)
-              .height(14)
-              .fill(ThemeUtil.getColor('primary'))
-            Image(this.currentTrack ? this.currentTrack.cover : '')
-              .width(172)
-              .height(172)
-              .borderRadius(ThemeUtil.getBorderRadius('full'))
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(ThemeUtil.getColor('background'))
-          }
-          .rotate({ angle: this.rotateAngle })
-          .animation({ duration: 30, curve: Curve.Linear })
-          .width('100%')
-          .alignContent(Alignment.Center)
-          .margin({ top: 32, bottom: 16 })
-
-          Text(this.currentTrack ? this.currentTrack.title : '')
-            .fontSize(ThemeUtil.getFontSize('xl'))
-            .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeUtil.getColor('textPrimary'))
-          Text(this.currentTrack ? this.currentTrack.artist : '')
-            .fontSize(ThemeUtil.getFontSize('md'))
-            .fontColor(ThemeUtil.getColor('textSecondary'))
-            .margin({ top: ThemeUtil.getSpacing('xs') })
-
-          if (this.songDetail) {
-            Column() {
-              Text('专辑：' + this.songDetail.album)
-                .fontSize(ThemeUtil.getFontSize('sm'))
-                .fontColor(ThemeUtil.getColor('textSecondary'))
-              Text('发行时间：' + this.songDetail.releaseTime)
-                .fontSize(ThemeUtil.getFontSize('sm'))
-                .fontColor(ThemeUtil.getColor('textSecondary'))
-                .margin({ top: 4 })
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Center)
-            .margin({ top: ThemeUtil.getSpacing('sm') })
-          }
-
-          // 查看评论：跳转独立评论页（进度条上方、右侧）
-          Row() {
-            Blank()
-            Text('查看评论')
-              .fontSize(ThemeUtil.getFontSize('sm'))
-              .fontColor(ThemeUtil.getColor('primary'))
-              .onClick(() => this.goToComments())
-          }
-          .width('100%')
-          .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
-          .margin({ top: ThemeUtil.getSpacing('sm') })
-
-          // 动态频谱：位于进度条上方，底部对齐向上长，铺满与进度条行同宽
-          Column() {
-            Row() {
-              this.buildBar(0)
-              this.buildBar(1)
-              this.buildBar(2)
-              this.buildBar(3)
-              this.buildBar(4)
-              this.buildBar(5)
-              this.buildBar(6)
-              this.buildBar(7)
-              this.buildBar(8)
-              this.buildBar(9)
-              this.buildBar(10)
-              this.buildBar(11)
-              this.buildBar(12)
-              this.buildBar(13)
-              this.buildBar(14)
-              this.buildBar(15)
-              this.buildBar(16)
-              this.buildBar(17)
-              this.buildBar(18)
-              this.buildBar(19)
-              this.buildBar(20)
-              this.buildBar(21)
-              this.buildBar(22)
-              this.buildBar(23)
-              this.buildBar(24)
-              this.buildBar(25)
-            }
-            .alignItems(VerticalAlign.Bottom)
-            .width('100%')
-            .height(56)
-            .justifyContent(FlexAlign.SpaceBetween)
-            .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
+          this.buildDisc()
+          this.buildSpectrum()
         }
-
         .layoutWeight(1)
         .width('100%')
+        .justifyContent(FlexAlign.Center)
 
-        // 底部固定：进度条 + 控制区
-        Column() {
-          Row() {
-            Text(FormatUtil.formatTime(this.progress))
-              .fontSize(ThemeUtil.getFontSize('xs'))
-              .fontColor(ThemeUtil.getColor('textHint'))
-              .width(40)
-            Slider({
-              value: this.progress,
-              min: 0,
-              max: this.duration > 0 ? this.duration : 1,
-              step: 1
-            })
-              .layoutWeight(1)
-              .selectedColor(ThemeUtil.getColor('primary'))
-              .blockColor(ThemeUtil.getColor('primary'))
-              .trackColor(ThemeUtil.getColor('divider'))
-              .onChange((value: number, mode: SliderChangeMode) => this.onSliderChange(value, mode))
-              .margin({ left: 4, right: 4 })
-            Text(FormatUtil.formatTime(this.duration))
-              .fontSize(ThemeUtil.getFontSize('xs'))
-              .fontColor(ThemeUtil.getColor('textHint'))
-              .width(40)
-              .textAlign(TextAlign.End)
-          }
-          .width('100%')
-          .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
-
-          Row({ space: 32 }) {
-            SymbolGlyph(this.getPlayModeIcon())
-              .fontSize(26)
-              .fontColor([ThemeUtil.getColor('primary')])
-              .onClick(() => this.togglePlayMode())
-            SymbolGlyph($r('sys.symbol.backward_fill'))
-              .fontSize(32)
-              .fontColor([ThemeUtil.getColor('textPrimary')])
-              .onClick(() => this.audioManager.previous())
-            SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_circle_fill') : $r('sys.symbol.play_circle_fill'))
-              .fontSize(56)
-              .fontColor([ThemeUtil.getColor('primary')])
-              .onClick(() => this.audioManager.togglePlayPause())
-            SymbolGlyph($r('sys.symbol.fast_forward'))
-              .fontSize(32)
-              .fontColor([ThemeUtil.getColor('textPrimary')])
-              .onClick(() => this.audioManager.next())
-            SymbolGlyph(this.likeStatus === 1 ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-              .fontSize(30)
-              .fontColor([this.likeStatus === 1 ? '#E53935' : ThemeUtil.getColor('textHint')])
-              .onClick(() => this.toggleLike())
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .margin({ top: ThemeUtil.getSpacing('md'), bottom: 24 })
-        }
-        .width('100%')
-        .backgroundColor(ThemeUtil.getColor('background'))
+        this.buildControls()
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeUtil.getColor('background'))
-  }
-
-  /**
-   * 频谱条透明度：两侧向中间渐变（中间亮、两侧淡）
-   */
-  private getBarOpacity(index: number): number {
-    const count: number = Math.max(1, this.barHeights.length);
-    const center: number = (count - 1) / 2;
-    const dist: number = Math.abs(index - center) / center;
-    return 0.95 - 0.55 * dist;
-  }
-
-  /**
-   * 频谱条当前高度：基线 × 随 tick 波动的系数（播放时跳动，暂停时静止）
-   */
-  private getBarHeight(index: number): number {
-    const base: number = index < this.barHeights.length ? this.barHeights[index] : 0.2;
-    const wave: number = 0.6 + 0.4 * Math.abs(Math.sin(this.spectrumTick * 0.1 + index * 1.5 + this.barSeed * 0.01));
-    return 56 * Math.max(0.1, Math.min(1, base * wave));
+    .linearGradient({
+      angle: 180,
+      colors: [[ThemeUtil.getColor('background'), 0], [ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.10), 1]]
+    })
   }
 
   @Builder
-  private buildBar(index: number) {
-    Column()
-      .width(4)
-      .height(this.getBarHeight(index))
-      .borderRadius(2)
-      .backgroundColor(ThemeUtil.getColor('primary'))
-      .opacity(this.getBarOpacity(index))
+  private buildDisc() {
+    Column() {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle()
+          .width(238)
+          .height(238)
+          .fill(ThemeUtil.getColor('surface'))
+          .shadow(ThemeUtil.elevation(3))
+        Circle()
+          .width(206)
+          .height(206)
+          .fill(ThemeUtil.hexToRgba(ThemeUtil.getColor('textPrimary'), 0.06))
+        Image(SafeUtil.image(this.currentTrack !== null ? this.currentTrack.cover : null, $r('app.media.default_cover')))
+          .width(160)
+          .height(160)
+          .borderRadius(ThemeUtil.getBorderRadius('full'))
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+      }
+      .width(238)
+      .height(238)
+      .rotate({ angle: this.rotateAngle })
+
+      Text(this.currentTrack !== null ? this.currentTrack.title : '')
+        .fontSize(ThemeUtil.getFontSize('xl'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeUtil.getColor('textPrimary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .margin({ top: ThemeUtil.getSpacing('xl') })
+
+      Text(this.currentTrack !== null ? this.currentTrack.artist : '')
+        .fontSize(ThemeUtil.getFontSize('sm'))
+        .fontColor(ThemeUtil.getColor('textSecondary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .margin({ top: 6 })
+
+      if (this.currentTrack !== null && SafeUtil.hasText(this.currentTrack.album)) {
+        Text(SafeUtil.text(this.currentTrack.album))
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('textHint'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ top: 4 })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  private buildSpectrum() {
+    Row({ space: 3 }) {
+      ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+        (index: number) => {
+          Column()
+            .width(4)
+            .height(this.barHeight(index, 24))
+            .borderRadius(2)
+            .backgroundColor(ThemeUtil.getColor('primary'))
+            .opacity(0.35 + 0.55 * (1 - Math.abs(index - 11.5) / 11.5))
+            .animation({ duration: 90, curve: Curve.Linear })
+        }, (index: number) => index.toString())
+    }
+    .width('100%')
+    .height(60)
+    .alignItems(VerticalAlign.Bottom)
+    .justifyContent(FlexAlign.Center)
+    .margin({ top: ThemeUtil.getSpacing('xl') })
+  }
+
+  @Builder
+  private buildControls() {
+    Column() {
+      Row() {
+        Text(FormatUtil.formatTime(this.dragging ? this.dragValue : this.progress))
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('textHint'))
+          .width(40)
+        Slider({
+          value: this.dragging ? this.dragValue : this.progress,
+          min: 0,
+          max: this.duration > 0 ? this.duration : 1,
+          step: 1
+        })
+          .layoutWeight(1)
+          .selectedColor(ThemeUtil.getColor('primary'))
+          .blockColor(ThemeUtil.getColor('primary'))
+          .trackColor(ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.20))
+          .trackThickness(3)
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+              this.dragging = true;
+              this.dragValue = value;
+            } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              this.dragging = false;
+              this.progress = value;
+              this.audioManager.seekTo(value);
+            }
+          })
+        Text(FormatUtil.formatTime(this.duration))
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('textHint'))
+          .width(40)
+          .textAlign(TextAlign.End)
+      }
+      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
+
+      Row() {
+        SymbolGlyph(this.modeIcon())
+          .fontSize(24)
+          .fontColor([ThemeUtil.getColor('textSecondary')])
+          .padding(8)
+          .onClick(() => this.audioManager.setPlayMode(AudioManager.nextMode(this.playMode)))
+
+        Blank()
+
+        SymbolGlyph($r('sys.symbol.backward_fill'))
+          .fontSize(34)
+          .fontColor([ThemeUtil.getColor('textPrimary')])
+          .padding(8)
+          .onClick(() => this.audioManager.previous())
+
+        SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_circle_fill') : $r('sys.symbol.play_circle_fill'))
+          .fontSize(64)
+          .fontColor([ThemeUtil.getColor('primary')])
+          .margin({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
+          .onClick(() => this.audioManager.togglePlayPause())
+
+        SymbolGlyph($r('sys.symbol.fast_forward'))
+          .fontSize(34)
+          .fontColor([ThemeUtil.getColor('textPrimary')])
+          .padding(8)
+          .onClick(() => this.audioManager.next())
+
+        Blank()
+
+        SymbolGlyph(this.likeStatus === 1 ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+          .fontSize(24)
+          .fontColor([this.likeStatus === 1 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textSecondary')])
+          .padding(8)
+          .onClick(() => this.toggleLike())
+      }
+      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .margin({ top: ThemeUtil.getSpacing('md') })
+
+      Row() {
+        Row({ space: 5 }) {
+          Image($r('app.media.comment'))
+            .width(15)
+            .height(15)
+          Text('查看评论')
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontColor(ThemeUtil.getColor('textSecondary'))
+        }
+        .padding(ThemeUtil.getSpacing('sm'))
+        .onClick(() => {
+          if (this.currentTrack !== null) {
+            NavUtil.push('pages/PlayDetail/SongCommentPage', { songId: Number(this.currentTrack.id) });
+          }
+        })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+      .margin({ top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('lg') })
+    }
+    .width('100%')
+    .padding({ top: ThemeUtil.getSpacing('md') })
   }
 }

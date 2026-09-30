@@ -1,60 +1,74 @@
 /**
- * 发现首页（Banner / 推荐歌单两行三列横向滑动 / 猜你喜欢）
+ * 发现页
+ *
+ * 结构：顶部搜索栏 + Banner 轮播 + 推荐歌单（横滑）+ 猜你喜欢（歌曲列表）
  */
+import { ThemeUtil, Layout } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
-import { Banner, RecommendedPlaylist, Song, TrackModel } from '../../types/common';
+import { TrackMapper } from '../../utils/TrackMapper';
+import { Banner, Playlist, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
+import { SectionHeader } from '../../components/common/SectionHeader';
 import { LoadingView } from '../../components/common/LoadingView';
+import { EmptyView } from '../../components/common/EmptyView';
 import { TabManager } from '../../utils/TabManager';
-import { ThemeType } from '../../utils/ThemeUtil';
 
 @Component
 export struct IndexPage {
   @StorageLink('themeVersion') themeVersion: number = 0;
   @State banners: Banner[] = [];
-  @State recommendedPlaylists: RecommendedPlaylist[] = [];
-  @State recommendedSongs: Song[] = [];
+  @State playlists: Playlist[] = [];
+  @State songs: Song[] = [];
   @State isLoading: boolean = true;
+  @State errorMessage: string = '';
   @State refreshing: boolean = false;
-  @State themeRefresh: number = 0;
+  @State currentTrackId: string = '';
 
-  private globalData: GlobalDataManager = GlobalDataManager.getInstance();
   private audioManager: AudioManager = AudioManager.getInstance();
-  private themeListener: (theme: ThemeType) => void = (theme: ThemeType) => {
-    this.themeRefresh++;
+  private globalData: GlobalDataManager = GlobalDataManager.getInstance();
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrackId = track.id;
   };
 
   aboutToAppear(): void {
-    this.loadHomeData();
-    ThemeUtil.addThemeChangeListener(this.themeListener);
+    this.audioManager.onTrackChange(this.trackListener);
+    const current: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (current !== null) {
+      this.currentTrackId = current.id;
+    }
+    this.loadData();
   }
 
   aboutToDisappear(): void {
-    ThemeUtil.removeThemeChangeListener(this.themeListener);
+    this.audioManager.offTrackChange(this.trackListener);
   }
 
-  private async loadHomeData(): Promise<void> {
+  private async loadData(): Promise<void> {
+    this.isLoading = this.banners.length === 0 && this.playlists.length === 0;
+    this.errorMessage = '';
     try {
-      const bannerResult = await ApiService.getBanner();
-      if (bannerResult.code === 0 && bannerResult.data) {
-        this.banners = bannerResult.data;
+      // 三个接口相互独立，并行发起以减少首屏等待
+      const results = await Promise.all([
+        ApiService.getBanner(),
+        ApiService.getRecommendedPlaylists(),
+        ApiService.getRecommendedSongs()
+      ]);
+      if (results[0].code === 0 && results[0].data) {
+        this.banners = results[0].data;
       }
-      const playlistResult = await ApiService.getRecommendedPlaylists();
-      if (playlistResult.code === 0 && playlistResult.data) {
-        // 推荐歌单：仅保留两行三列共 6 个
-        this.recommendedPlaylists = playlistResult.data.slice(0, 6);
+      if (results[1].code === 0 && results[1].data) {
+        this.playlists = results[1].data;
       }
-      const songResult = await ApiService.getRecommendedSongs();
-      if (songResult.code === 0 && songResult.data) {
-        // 猜你喜欢：限定 10 首
-        this.recommendedSongs = songResult.data.slice(0, 10);
+      if (results[2].code === 0 && results[2].data) {
+        this.songs = results[2].data;
       }
     } catch (error) {
-      console.error('加载首页数据失败:', error);
+      this.errorMessage = (error as Error).message;
+      console.error('加载首页数据失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
       this.refreshing = false;
@@ -63,28 +77,11 @@ export struct IndexPage {
 
   private onRefresh(): void {
     this.refreshing = true;
-    this.loadHomeData();
-  }
-
-  private toTrackModel(song: Song): TrackModel {
-    const track: TrackModel = {
-      id: song.songId.toString(),
-      title: song.songName,
-      artist: song.artistName,
-      album: song.album,
-      cover: song.coverUrl,
-      url: song.audioUrl,
-      duration: Number(song.duration) * 1000,
-      likeStatus: song.likeStatus
-    };
-    return track;
+    this.loadData();
   }
 
   private playSong(song: Song, index: number): void {
-    const tracks: TrackModel[] = [];
-    this.recommendedSongs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
+    const tracks: TrackModel[] = TrackMapper.fromSongs(this.songs);
     this.audioManager.setTrackList(tracks, index);
     this.audioManager.play(index);
     if (index >= 0 && index < tracks.length) {
@@ -92,44 +89,80 @@ export struct IndexPage {
     }
   }
 
-  private goToPlaylistDetail(playlist: RecommendedPlaylist): void {
-    NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId });
+  private async toggleLike(song: Song): Promise<void> {
+    if (!this.globalData.getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
+      return;
+    }
+    const nextStatus: number = song.likeStatus === 1 ? 0 : 1;
+    try {
+      const result = nextStatus === 1
+        ? await ApiService.collectSong(song.songId)
+        : await ApiService.cancelCollectSong(song.songId);
+      if (result.code === 0) {
+        song.likeStatus = nextStatus;
+        this.audioManager.setLikeStatus(song.songId, nextStatus);
+      }
+    } catch (error) {
+      console.error('收藏操作失败: ' + JSON.stringify(error));
+    }
   }
 
-  private goToAllPlaylists(): void {
-    NavUtil.push('pages/Playlist/PlaylistListPage');
-  }
-
-  private goToSearch(): void {
-    NavUtil.push('pages/Search/SearchPage');
-  }
-
-  private switchToUser(): void {
-    TabManager.setTab(2);
+  /**
+   * 换一批：重新拉取推荐歌曲。
+   * 注意：这里不能顺手切换播放模式，否则会静默改掉用户的循环设置。
+   */
+  private async refreshRecommend(): Promise<void> {
+    try {
+      const result = await ApiService.getRecommendedSongs();
+      if (result.code === 0 && result.data && result.data.length > 0) {
+        this.songs = result.data;
+      }
+    } catch (error) {
+      console.error('刷新推荐歌曲失败: ' + JSON.stringify(error));
+    }
   }
 
   build() {
     Column() {
       this.buildHeader()
+
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '正在加载' })
+          .layoutWeight(1)
+      } else if (this.banners.length === 0 && this.playlists.length === 0 && this.songs.length === 0) {
+        EmptyView({
+          message: '暂时没有内容',
+          subMessage: this.errorMessage.length > 0 ? this.errorMessage : '下拉可重新加载',
+          actionText: '重新加载',
+          onAction: () => this.loadData()
+        })
           .layoutWeight(1)
       } else {
         Refresh({ refreshing: this.refreshing }) {
           Scroll() {
             Column() {
-              this.buildBanner()
-              this.buildRecommendedPlaylists()
-              this.buildGuessYouLike()
+              if (this.banners.length > 0) {
+                this.buildBanner()
+              }
+              if (this.playlists.length > 0) {
+                this.buildPlaylists()
+              }
+              if (this.songs.length > 0) {
+                this.buildGuessYouLike()
+              }
             }
-            .padding({ bottom: 24 })
+            .width('100%')
+            .padding({ bottom: Layout.LIST_BOTTOM_INSET })
           }
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .align(Alignment.Top)
         }
         .layoutWeight(1)
         .onRefreshing(() => this.onRefresh())
       }
+
       Text(this.themeVersion.toString())
         .fontSize(0)
         .width(0)
@@ -138,159 +171,148 @@ export struct IndexPage {
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
-    .opacity(this.themeRefresh >= 0 ? 1 : 1)
   }
 
   @Builder
   private buildHeader() {
-    Row() {
-      Image($r('app.media.search'))
-        .width(24)
-        .height(24)
-        .onClick(() => this.goToSearch())
-      Blank()
-      Text('发现音乐')
-        .fontSize(ThemeUtil.getFontSize('lg'))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(ThemeUtil.getColor('textPrimary'))
-      Blank()
-      Image($r('app.media.logo'))
-        .width(24)
-        .height(24)
-        .onClick(() => this.switchToUser())
+    Column() {
+      Row() {
+        Column() {
+          Text('发现音乐')
+            .fontSize(ThemeUtil.getFontSize('xxl'))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ThemeUtil.getColor('textPrimary'))
+          Text('为你挑选今天的好音乐')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .margin({ top: 2 })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Row({ space: ThemeUtil.getSpacing('sm') }) {
+          this.buildIconButton($r('app.media.search'), () => NavUtil.push('pages/Search/SearchPage'))
+          this.buildIconButton($r('app.media.user'), () => TabManager.setTab(2))
+        }
+      }
+      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
-    .height(56)
-    .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+    .backgroundColor(ThemeUtil.getColor('background'))
+  }
+
+  @Builder
+  private buildIconButton(icon: Resource, onTap: () => void) {
+    Stack({ alignContent: Alignment.Center }) {
+      Image(icon)
+        .width(22)
+        .height(22)
+    }
+    .width(40)
+    .height(40)
+    .borderRadius(ThemeUtil.getBorderRadius('full'))
     .backgroundColor(ThemeUtil.getColor('surface'))
+    .shadow(ThemeUtil.elevation(1))
+    .onClick(() => onTap())
   }
 
   @Builder
   private buildBanner() {
-    if (this.banners.length > 0) {
-      Swiper() {
-        ForEach(this.banners, (banner: Banner) => {
-          Image(banner.bannerUrl)
-            .width('100%')
-            .height(150)
-            .borderRadius(ThemeUtil.getBorderRadius('lg'))
-            .objectFit(ImageFit.Contain)
-            .margin({ left: ThemeUtil.getSpacing('sm'), right: ThemeUtil.getSpacing('sm') })
-        }, (banner: Banner) => banner.bannerId.toString())
-      }
-      .width('100%')
-      .height(150)
-      .autoPlay(true)
-      .loop(true)
-      .interval(4000)
-      .indicator(true)
-      .margin({ bottom: ThemeUtil.getSpacing('md') })
-    }
-  }
-
-  @Builder
-  private buildRecommendedPlaylists() {
-    Column() {
-      Column() {
-        Row() {
-          Text('推荐歌单')
-            .fontSize(ThemeUtil.getFontSize('lg'))
-            .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeUtil.getColor('textPrimary'))
-          Blank()
-          Text('更多')
-            .fontSize(ThemeUtil.getFontSize('xs'))
-            .fontColor(ThemeUtil.getColor('textHint'))
-            .onClick(() => this.goToAllPlaylists())
-        }
-        .width('100%')
-        .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
-
-        // 固定两行三列，共 6 个
-        Row({ space: 10 }) {
-          ForEach(this.getPlaylistRow(0), (playlist: RecommendedPlaylist) => {
-            this.buildPlaylistCard(playlist)
-          }, (playlist: RecommendedPlaylist) => playlist.playlistId.toString())
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12 })
-
-        Row({ space: 10 }) {
-          ForEach(this.getPlaylistRow(1), (playlist: RecommendedPlaylist) => {
-            this.buildPlaylistCard(playlist)
-          }, (playlist: RecommendedPlaylist) => playlist.playlistId.toString())
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12 })
-        .margin({ top: 12 })
-      }
-      .width('100%')
-      .backgroundColor(ThemeUtil.getColor('surface'))
-      .borderRadius(16)
-      .padding({ top: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('md') })
+    Swiper() {
+      ForEach(this.banners, (banner: Banner) => {
+        Image(SafeUtil.image(banner.bannerUrl, $r('app.media.default_cover')))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .borderRadius(ThemeUtil.getBorderRadius('lg'))
+      }, (banner: Banner) => banner.bannerId.toString())
     }
     .width('100%')
-    .padding({ left: 12, right: 12 })
-    .margin({ bottom: 12 })
-  }
-
-  /**
-   * 歌单行数据：第 0 行前 3 个，第 1 行后 3 个
-   */
-  private getPlaylistRow(rowIndex: number): RecommendedPlaylist[] {
-    if (rowIndex === 0) {
-      return this.recommendedPlaylists.slice(0, 3);
-    }
-    return this.recommendedPlaylists.slice(3, 6);
+    .height(160)
+    .autoPlay(true)
+    .loop(true)
+    .interval(4000)
+    .indicator(
+      new DotIndicator()
+        .color(ThemeUtil.hexToRgba('#FFFFFF', 0.45))
+        .selectedColor(ThemeUtil.getColor('primary'))
+        .itemWidth(6)
+        .itemHeight(6)
+        .selectedItemWidth(16)
+        .selectedItemHeight(6)
+    )
+    .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+    .margin({ top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('lg') })
   }
 
   @Builder
-  private buildPlaylistCard(playlist: RecommendedPlaylist) {
+  private buildPlaylists() {
     Column() {
-      Image(playlist.coverUrl ? playlist.coverUrl : $r('app.media.default_cover'))
-        .width('100%')
-        .aspectRatio(1)
+      SectionHeader({
+        title: '推荐歌单',
+        actionText: '更多',
+        onAction: () => NavUtil.push('pages/Playlist/PlaylistListPage')
+      })
+
+      List({ space: ThemeUtil.getSpacing('md') }) {
+        ForEach(this.playlists, (playlist: Playlist) => {
+          ListItem() {
+            this.playlistCard(playlist)
+          }
+        }, (playlist: Playlist) => playlist.playlistId.toString())
+      }
+      .listDirection(Axis.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .height(178)
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width('100%')
+    .margin({ bottom: ThemeUtil.getSpacing('lg') })
+  }
+
+  @Builder
+  private playlistCard(playlist: Playlist) {
+    Column() {
+      Image(SafeUtil.image(playlist.coverUrl, $r('app.media.default_cover')))
+        .width(132)
+        .height(132)
         .borderRadius(ThemeUtil.getBorderRadius('md'))
         .objectFit(ImageFit.Cover)
-        .backgroundColor(ThemeUtil.getColor('background'))
+        .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+        .shadow(ThemeUtil.elevation(1))
 
       Text(playlist.title)
         .fontSize(ThemeUtil.getFontSize('xs'))
         .fontColor(ThemeUtil.getColor('textPrimary'))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-        .height(24)
-        .margin({ top: 6 })
+        .width(132)
+        .margin({ top: ThemeUtil.getSpacing('sm') })
     }
-    .layoutWeight(1)
-    .onClick(() => this.goToPlaylistDetail(playlist))
+    .width(132)
+    .alignItems(HorizontalAlign.Start)
+    .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
   }
 
   @Builder
   private buildGuessYouLike() {
     Column() {
-      Column() {
-        Row() {
-          Text('猜你喜欢')
-            .fontSize(ThemeUtil.getFontSize('lg'))
-            .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeUtil.getColor('textPrimary'))
-          Blank()
-          Text('换一批')
-            .fontSize(ThemeUtil.getFontSize('xs'))
-            .fontColor(ThemeUtil.getColor('primary'))
-            .onClick(() => this.refreshGuessYouLike())
-        }
-        .width('100%')
-        .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
+      SectionHeader({
+        title: '猜你喜欢',
+        subtitle: '根据热度随机推荐',
+        actionText: '换一批',
+        onAction: () => this.refreshRecommend()
+      })
 
-        // 一行一首，播放键在右侧
-        ForEach(this.recommendedSongs, (song: Song, index: number) => {
+      Column() {
+        ForEach(this.songs, (song: Song, index: number) => {
           SongRow({
             song: song,
             index: index,
-            showLike: true,
+            active: this.currentTrackId === song.songId.toString(),
             onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex),
             onLike: (item: Song) => this.toggleLike(item)
           })
@@ -298,43 +320,11 @@ export struct IndexPage {
       }
       .width('100%')
       .backgroundColor(ThemeUtil.getColor('surface'))
-      .borderRadius(16)
-      .padding({ top: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('md') })
+      .borderRadius(ThemeUtil.getBorderRadius('lg'))
+      .margin({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .clip(true)
+      .shadow(ThemeUtil.elevation(1))
     }
     .width('100%')
-    .padding({ left: 12, right: 12 })
-  }
-
-  private async refreshGuessYouLike(): Promise<void> {
-    try {
-      const songResult = await ApiService.getRecommendedSongs();
-      if (songResult.code === 0 && songResult.data) {
-        this.recommendedSongs = songResult.data.slice(0, 10);
-      }
-    } catch (error) {
-      console.error('刷新猜你喜欢失败:', error);
-    }
-  }
-
-  private toggleLike(song: Song): void {
-    if (!this.globalData.getIsLoggedIn()) {
-      NavUtil.push('pages/Login/LoginPage');
-      return;
-    }
-    if (song.likeStatus === 1) {
-      ApiService.cancelCollectSong(song.songId).then((result) => {
-        if (result.code === 0) {
-          song.likeStatus = 0;
-          this.audioManager.setLikeStatus(song.songId, 0);
-        }
-      });
-    } else {
-      ApiService.collectSong(song.songId).then((result) => {
-        if (result.code === 0) {
-          song.likeStatus = 1;
-          this.audioManager.setLikeStatus(song.songId, 1);
-        }
-      });
-    }
   }
 }

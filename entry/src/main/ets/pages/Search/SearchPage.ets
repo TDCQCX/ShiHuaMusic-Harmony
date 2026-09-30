@@ -1,307 +1,223 @@
 /**
- * 全局搜索（歌曲/歌手/歌单）
+ * 全局搜索：歌曲 / 歌手 / 歌单
+ *
+ * 特点：
+ * - 输入防抖（400ms）自动搜索
+ * - 结果分区展示，无结果时推荐其他歌曲
+ * - 搜索历史本地持久化
  */
+import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { StorageUtil } from '../../utils/StorageUtil';
-import { ThemeUtil } from '../../utils/ThemeUtil';
-import { Artist, ArtistQuery, PlaylistQuery, RecommendedPlaylist, Song, SongQuery, TrackModel } from '../../types/common';
+import { TrackMapper } from '../../utils/TrackMapper';
+import { Artist, ArtistQuery, Playlist, PlaylistQuery, Song, SongQuery, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
+import { EmptyView } from '../../components/common/EmptyView';
 
-interface HotKeyword {
-  first: string;
-  second: string;
-}
+const HISTORY_KEY: string = 'search_history';
 
 @Entry
 @Component
 struct SearchPage {
-  @State searchKeyword: string = '';
-  @State searchHistory: string[] = [];
-  @State hotKeywords: HotKeyword[] = [];
-  @State showResults: boolean = false;
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
+  @State keyword: string = '';
+  @State history: string[] = [];
   @State activeTab: number = 0;
   @State songs: Song[] = [];
   @State artists: Artist[] = [];
-  @State playlists: RecommendedPlaylist[] = [];
-  @State isLoading: boolean = false;
-  @State noResult: boolean = false;
+  @State playlists: Playlist[] = [];
   @State recommendSongs: Song[] = [];
+  @State isLoading: boolean = false;
+  @State searched: boolean = false;
+  @State currentTrackId: string = '';
 
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
-  private searchTimer: number = -1;
+  private debounceTimer: number = -1;
+
+  private hotKeywords: string[] = ['周杰伦', '薛之谦', '陈奕迅', '林俊杰', '邓紫棋', '毛不易', '告五人', '五月天'];
+
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrackId = track.id;
+  };
 
   aboutToAppear(): void {
-    this.initHotKeywords();
+    this.audioManager.onTrackChange(this.trackListener);
+    const current: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (current !== null) {
+      this.currentTrackId = current.id;
+    }
     this.loadHistory();
   }
 
   aboutToDisappear(): void {
-    if (this.searchTimer !== -1) {
-      clearTimeout(this.searchTimer);
-      this.searchTimer = -1;
+    this.audioManager.offTrackChange(this.trackListener);
+    if (this.debounceTimer !== -1) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = -1;
     }
-  }
-
-  private initHotKeywords(): void {
-    const list: HotKeyword[] = [
-      { first: '周杰伦', second: '热门' },
-      { first: '薛之谦', second: '热门' },
-      { first: '告白气球', second: '歌曲' },
-      { first: '青花瓷', second: '经典' },
-      { first: '陈奕迅', second: '热门' },
-      { first: '邓紫棋', second: '热门' },
-      { first: '林俊杰', second: '热门' },
-      { first: '毛不易', second: '热门' }
-    ];
-    this.hotKeywords = list;
   }
 
   private async loadHistory(): Promise<void> {
-    const history = await StorageUtil.getObject<string[]>('search_history', null);
-    if (history) {
-      this.searchHistory = history;
-    }
+    const saved: string[] | null = await StorageUtil.getObject<string[]>(HISTORY_KEY, null);
+    this.history = saved !== null ? saved : [];
   }
 
-  private async saveHistory(keyword: string): Promise<void> {
-    const updated = this.searchHistory.filter((item: string) => item !== keyword);
-    updated.unshift(keyword);
-    if (updated.length > 20) {
-      updated.pop();
-    }
-    this.searchHistory = updated;
-    await StorageUtil.putObject<string[]>('search_history', this.searchHistory);
+  private async saveHistory(word: string): Promise<void> {
+    const next: string[] = this.history.filter((item: string) => item !== word);
+    next.unshift(word);
+    this.history = next.length > 20 ? next.slice(0, 20) : next;
+    await StorageUtil.putObject<string[]>(HISTORY_KEY, this.history);
   }
 
   private clearHistory(): void {
-    this.searchHistory = [];
-    StorageUtil.remove('search_history');
+    this.history = [];
+    StorageUtil.remove(HISTORY_KEY);
   }
 
-  private performSearch(): void {
-    const keyword = this.searchKeyword.trim();
-    if (!keyword) {
-      return;
+  private onInput(value: string): void {
+    this.keyword = value;
+    if (this.debounceTimer !== -1) {
+      clearTimeout(this.debounceTimer);
     }
-    this.showResults = true;
-    this.saveHistory(keyword);
-    this.search();
-  }
-
-  private debounceSearch(): void {
-    if (this.searchTimer !== -1) {
-      clearTimeout(this.searchTimer);
-    }
-    this.searchTimer = setTimeout(() => {
-      if (this.searchKeyword.trim()) {
-        this.performSearch();
+    this.debounceTimer = setTimeout(() => {
+      if (this.keyword.trim().length > 0) {
+        this.search();
       } else {
-        this.showResults = false;
+        this.searched = false;
       }
     }, 400);
   }
 
   private async search(): Promise<void> {
+    const word: string = this.keyword.trim();
+    if (word.length === 0) {
+      return;
+    }
     this.isLoading = true;
+    this.searched = true;
+    this.saveHistory(word);
     try {
-      const keyword = this.searchKeyword.trim();
-      const songQuery: SongQuery = {
-        pageNum: 1,
-        pageSize: 30,
-        songName: keyword,
-        artistName: undefined,
-        album: undefined
-      };
-      const songResult = await ApiService.getAllSongs(songQuery);
-      // 同时按歌手名查询，合并显示（支持搜索歌手及其音乐）
-      const artistSongQuery: SongQuery = {
-        pageNum: 1,
-        pageSize: 30,
-        songName: undefined,
-        artistName: keyword,
-        album: undefined
-      };
-      const artistSongResult = await ApiService.getAllSongs(artistSongQuery);
-      const mergedSongs: Song[] = [];
-      const merge = (list: Song[] | undefined) => {
-        if (!list) {
-          return;
-        }
-        list.forEach((song: Song) => {
-          if (!mergedSongs.some((item: Song) => item.songId === song.songId)) {
-            mergedSongs.push(song);
+      const songByName: SongQuery = { pageNum: 1, pageSize: 30, songName: word, artistName: undefined, album: undefined };
+      const songByArtist: SongQuery = { pageNum: 1, pageSize: 30, songName: undefined, artistName: word, album: undefined };
+      const artistQuery: ArtistQuery = { pageNum: 1, pageSize: 20, artistName: word, gender: undefined, area: undefined };
+      const playlistQuery: PlaylistQuery = { pageNum: 1, pageSize: 20, title: word, style: undefined };
+
+      const results = await Promise.all([
+        ApiService.getAllSongs(songByName),
+        ApiService.getAllSongs(songByArtist),
+        ApiService.getAllArtists(artistQuery),
+        ApiService.getAllPlaylists(playlistQuery)
+      ]);
+
+      const merged: Song[] = [];
+      if (results[0].data) {
+        results[0].data.items.forEach((song: Song) => merged.push(song));
+      }
+      if (results[1].data) {
+        results[1].data.items.forEach((song: Song) => {
+          if (!merged.some((item: Song) => item.songId === song.songId)) {
+            merged.push(song);
           }
         });
-      };
-      merge(songResult.code === 0 && songResult.data ? songResult.data.items : undefined);
-      merge(artistSongResult.code === 0 && artistSongResult.data ? artistSongResult.data.items : undefined);
-      this.songs = mergedSongs;
-
-      const artistQuery: ArtistQuery = {
-        pageNum: 1,
-        pageSize: 20,
-        name: keyword,
-        gender: undefined,
-        area: undefined
-      };
-      const artistResult = await ApiService.getAllArtists(artistQuery);
-      if (artistResult.code === 0 && artistResult.data && artistResult.data.items) {
-        this.artists = artistResult.data.items;
-      } else {
-        this.artists = [];
       }
+      this.songs = merged;
+      this.artists = results[2].data ? results[2].data.items : [];
+      this.playlists = results[3].data ? results[3].data.items : [];
 
-      const playlistQuery: PlaylistQuery = {
-        pageNum: 1,
-        pageSize: 20,
-        title: keyword,
-        style: undefined
-      };
-      const playlistResult = await ApiService.getAllPlaylists(playlistQuery);
-      if (playlistResult.code === 0 && playlistResult.data && playlistResult.data.items) {
-        this.playlists = playlistResult.data.items;
-      } else {
-        this.playlists = [];
-      }
-
-      // 歌曲与歌手均无结果：提示并加载推荐歌曲
-      this.noResult = this.songs.length === 0 && this.artists.length === 0;
-      if (this.noResult) {
-        await this.loadRecommendSongs();
+      if (this.hasNoResult()) {
+        const fallback = await ApiService.getRecommendedSongs();
+        this.recommendSongs = fallback.code === 0 && fallback.data ? fallback.data : [];
       }
     } catch (error) {
-      console.error('搜索失败:', error);
+      console.error('搜索失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
     }
   }
 
-  private async loadRecommendSongs(): Promise<void> {
+  private searchKeyword(word: string): void {
+    this.keyword = word;
+    this.search();
+  }
+
+  private hasNoResult(): boolean {
+    return this.songs.length === 0 && this.artists.length === 0 && this.playlists.length === 0;
+  }
+
+  private play(list: Song[], song: Song, index: number): void {
+    const tracks: TrackModel[] = TrackMapper.fromSongs(list);
+    this.audioManager.setTrackList(tracks, index);
+    this.audioManager.play(index);
+    if (index >= 0 && index < tracks.length) {
+      this.globalData.addRecentPlay(tracks[index]);
+    }
+  }
+
+  private async toggleLike(song: Song): Promise<void> {
+    if (!this.globalData.getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
+      return;
+    }
+    const nextStatus: number = song.likeStatus === 1 ? 0 : 1;
     try {
-      const result = await ApiService.getRecommendedSongs();
-      if (result.code === 0 && result.data) {
-        this.recommendSongs = result.data.slice(0, 10);
+      const result = nextStatus === 1
+        ? await ApiService.collectSong(song.songId)
+        : await ApiService.cancelCollectSong(song.songId);
+      if (result.code === 0) {
+        song.likeStatus = nextStatus;
+        this.audioManager.setLikeStatus(song.songId, nextStatus);
       }
     } catch (error) {
-      console.error('加载推荐歌曲失败:', error);
+      console.error('收藏失败: ' + JSON.stringify(error));
     }
   }
 
-  private playRecommend(song: Song, index: number): void {
-    const tracks: TrackModel[] = [];
-    this.recommendSongs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
-    this.audioManager.setTrackList(tracks, index);
-    this.audioManager.play(index);
-    this.globalData.addRecentPlay(tracks[index]);
-  }
-
-  private toTrackModel(song: Song): TrackModel {
-    const track: TrackModel = {
-      id: song.songId.toString(),
-      title: song.songName,
-      artist: song.artistName,
-      album: song.album,
-      cover: song.coverUrl,
-      url: song.audioUrl,
-      duration: Number(song.duration) * 1000,
-      likeStatus: song.likeStatus
-    };
-    return track;
-  }
-
-  private playSong(song: Song, index: number): void {
-    const tracks: TrackModel[] = [];
-    this.songs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
-    this.audioManager.setTrackList(tracks, index);
-    this.audioManager.play(index);
-    this.globalData.addRecentPlay(tracks[index]);
-  }
-
-  private goToArtist(artist: Artist): void {
-    NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId });
-  }
-
-  private goToPlaylist(playlist: RecommendedPlaylist): void {
-    NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId });
-  }
-
-  private getRankColor(rank: number): string {
-    if (rank < 3) {
-      return '#FF4757';
-    }
-    return '#999999';
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Row() {
-          Image($r('app.media.search'))
-            .width(16)
-            .height(16)
-            .margin({ left: 12 })
-          TextInput({ placeholder: '搜索歌曲、歌手、歌单', text: this.searchKeyword })
-            .layoutWeight(1)
-            .backgroundColor(Color.Transparent)
-            .fontSize(ThemeUtil.getFontSize('sm'))
-            .onChange((value: string) => {
-              this.searchKeyword = value;
-              this.debounceSearch();
-            })
-            .onSubmit(() => this.performSearch())
-          if (this.searchKeyword.length > 0) {
-            Image($r('app.media.clear'))
-              .width(16)
-              .height(16)
-              .margin({ right: 8 })
-              .onClick(() => {
-                this.searchKeyword = '';
-                this.showResults = false;
-              })
-          }
-        }
-        .layoutWeight(1)
-        .height(36)
-        .backgroundColor(ThemeUtil.getColor('surface'))
-        .borderRadius(ThemeUtil.getBorderRadius('lg'))
-        .margin({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+        this.buildSearchBar()
 
-        Text('搜索')
-          .fontSize(ThemeUtil.getFontSize('md'))
-          .fontColor(ThemeUtil.getColor('primary'))
-          .onClick(() => this.performSearch())
+        if (!this.searched) {
+          this.buildDiscovery()
+        } else if (this.isLoading) {
+          LoadingView({ message: '搜索中' })
+            .layoutWeight(1)
+        } else {
+          this.buildResults()
+        }
       }
       .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+      .height('100%')
+      .backgroundColor(ThemeUtil.getColor('background'))
 
-      if (this.showResults) {
-        this.buildResults()
-      } else {
-        this.buildRecommend()
-      }
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')
@@ -309,232 +225,297 @@ struct SearchPage {
   }
 
   @Builder
-  private buildRecommend() {
-    Column() {
-      if (this.searchHistory.length > 0) {
-        Row() {
-          Text('搜索历史')
-            .fontSize(ThemeUtil.getFontSize('md'))
-            .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeUtil.getColor('textPrimary'))
-          Blank()
-          Text('清空')
-            .fontSize(ThemeUtil.getFontSize('sm'))
-            .fontColor(ThemeUtil.getColor('textHint'))
-            .onClick(() => this.clearHistory())
-        }
-        .width('100%')
-        .height(44)
-        .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.searchHistory, (keyword: string) => {
-            Text(keyword)
-              .fontSize(ThemeUtil.getFontSize('sm'))
-              .fontColor(ThemeUtil.getColor('textSecondary'))
-              .backgroundColor(ThemeUtil.getColor('surface'))
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('xs'), bottom: ThemeUtil.getSpacing('xs') })
-              .borderRadius(ThemeUtil.getBorderRadius('lg'))
-              .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
-              .onClick(() => {
-                this.searchKeyword = keyword;
-                this.performSearch();
-              })
-          }, (keyword: string) => keyword)
-        }
-        .width('100%')
-        .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      }
-
+  private buildSearchBar() {
+    Row() {
       Row() {
-        Text('热搜榜')
+        Image($r('app.media.search'))
+          .width(16)
+          .height(16)
+          .opacity(0.5)
+          .margin({ left: 12 })
+        TextInput({ placeholder: '搜索歌曲、歌手、歌单', text: this.keyword })
+          .layoutWeight(1)
+          .height(40)
+          .backgroundColor(Color.Transparent)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .padding({ left: 8, right: 8 })
+          .onChange((value: string) => this.onInput(value))
+          .onSubmit(() => this.search())
+        if (this.keyword.length > 0) {
+          Image($r('app.media.clear'))
+            .width(16)
+            .height(16)
+            .margin({ right: 12 })
+            .onClick(() => {
+              this.keyword = '';
+              this.searched = false;
+            })
+        }
+      }
+      .layoutWeight(1)
+      .height(42)
+      .backgroundColor(ThemeUtil.getColor('surface'))
+      .borderRadius(ThemeUtil.getBorderRadius('full'))
+
+      SymbolGlyph($r('sys.symbol.chevron_left'))
+        .fontSize(24)
+        .fontColor([ThemeUtil.getColor('textPrimary')])
+        .padding({ left: ThemeUtil.getSpacing('md') })
+        .onClick(() => NavUtil.back())
+    }
+    .width('100%')
+    .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
+  }
+
+  @Builder
+  private buildDiscovery() {
+    Scroll() {
+      Column() {
+        if (this.history.length > 0) {
+          Row() {
+            Text('搜索历史')
+              .fontSize(ThemeUtil.getFontSize('md'))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(ThemeUtil.getColor('textPrimary'))
+            Blank()
+            Text('清空')
+              .fontSize(ThemeUtil.getFontSize('sm'))
+              .fontColor(ThemeUtil.getColor('textHint'))
+              .onClick(() => this.clearHistory())
+          }
+          .width('100%')
+          .padding({ bottom: ThemeUtil.getSpacing('sm') })
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.history, (word: string) => {
+              Text(word)
+                .fontSize(ThemeUtil.getFontSize('sm'))
+                .fontColor(ThemeUtil.getColor('textSecondary'))
+                .backgroundColor(ThemeUtil.getColor('surface'))
+                .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 7, bottom: 7 })
+                .borderRadius(ThemeUtil.getBorderRadius('full'))
+                .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
+                .onClick(() => this.searchKeyword(word))
+            }, (word: string) => word)
+          }
+          .width('100%')
+          .margin({ bottom: ThemeUtil.getSpacing('lg') })
+        }
+
+        Text('热门搜索')
           .fontSize(ThemeUtil.getFontSize('md'))
           .fontWeight(FontWeight.Bold)
           .fontColor(ThemeUtil.getColor('textPrimary'))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .margin({ bottom: ThemeUtil.getSpacing('sm') })
+
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(this.hotKeywords, (word: string, index: number) => {
+            Row({ space: 6 }) {
+              Text((index + 1).toString())
+                .fontSize(ThemeUtil.getFontSize('xs'))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(index < 3 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
+              Text(word)
+                .fontSize(ThemeUtil.getFontSize('sm'))
+                .fontColor(ThemeUtil.getColor('textPrimary'))
+            }
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 8, bottom: 8 })
+            .backgroundColor(ThemeUtil.getColor('surface'))
+            .borderRadius(ThemeUtil.getBorderRadius('full'))
+            .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
+            .onClick(() => this.searchKeyword(word))
+          }, (word: string) => word)
+        }
+        .width('100%')
       }
       .width('100%')
-      .height(44)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: Layout.PAGE_BOTTOM_INSET })
+    }
+    .layoutWeight(1)
+    .scrollBar(BarState.Off)
+    .align(Alignment.Top)
+  }
 
-      List() {
-        ForEach(this.hotKeywords, (item: HotKeyword, index: number) => {
-          ListItem() {
-            Row() {
-              Text((index + 1).toString())
-                .fontSize(ThemeUtil.getFontSize('md'))
-                .fontColor(this.getRankColor(index))
-                .fontWeight(FontWeight.Bold)
-                .width(30)
-              Text(item.first)
-                .fontSize(ThemeUtil.getFontSize('md'))
-                .fontColor(ThemeUtil.getColor('textPrimary'))
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(item.second)
-                .fontSize(ThemeUtil.getFontSize('xs'))
-                .fontColor(ThemeUtil.getColor('textHint'))
-            }
-            .width('100%')
-            .height(44)
-            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-          }
-          .onClick(() => {
-            this.searchKeyword = item.first;
-            this.performSearch();
-          })
-        }, (item: HotKeyword, index: number) => index.toString())
-      }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-      .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+  @Builder
+  private buildTabs() {
+    Row() {
+      ForEach(['歌曲', '歌手', '歌单'], (label: string, index: number) => {
+        Column() {
+          Text(label)
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.activeTab === index ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
+          Row()
+            .width(this.activeTab === index ? 24 : 0)
+            .height(2.5)
+            .borderRadius(2)
+            .backgroundColor(ThemeUtil.getColor('primary'))
+            .margin({ top: 6 })
+            .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+        }
+        .layoutWeight(1)
+        .height(46)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => this.activeTab = index)
+      }, (label: string) => label)
     }
     .width('100%')
-    .layoutWeight(1)
+    .backgroundColor(ThemeUtil.getColor('background'))
   }
 
   @Builder
   private buildResults() {
     Column() {
-      Row() {
-        Text('歌曲')
-          .fontSize(ThemeUtil.getFontSize('md'))
-          .fontColor(this.activeTab === 0 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
-          .fontWeight(this.activeTab === 0 ? FontWeight.Bold : FontWeight.Normal)
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.activeTab = 0)
-        Text('歌手')
-          .fontSize(ThemeUtil.getFontSize('md'))
-          .fontColor(this.activeTab === 1 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
-          .fontWeight(this.activeTab === 1 ? FontWeight.Bold : FontWeight.Normal)
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.activeTab = 1)
-        Text('歌单')
-          .fontSize(ThemeUtil.getFontSize('md'))
-          .fontColor(this.activeTab === 2 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
-          .fontWeight(this.activeTab === 2 ? FontWeight.Bold : FontWeight.Normal)
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .onClick(() => this.activeTab = 2)
-      }
-      .width('100%')
-      .height(48)
-      .backgroundColor(ThemeUtil.getColor('surface'))
+      this.buildTabs()
 
-      if (this.isLoading) {
-        LoadingView()
-          .layoutWeight(1)
-      } else if (this.activeTab === 0) {
-        if (this.noResult) {
-          Column() {
-            Text('搜索不到，以下为您推荐其他歌曲')
-              .fontSize(ThemeUtil.getFontSize('sm'))
-              .fontColor(ThemeUtil.getColor('textSecondary'))
-              .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
+      if (this.hasNoResult()) {
+        Column() {
+          Text('没有找到「' + this.keyword + '」相关内容')
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontColor(ThemeUtil.getColor('textSecondary'))
+            .margin({ top: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
+          Text('为你推荐以下歌曲')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .margin({ bottom: ThemeUtil.getSpacing('md') })
 
-            List() {
-              ForEach(this.recommendSongs, (song: Song, index: number) => {
-                ListItem() {
-                  SongRow({
-                    song: song,
-                    index: index,
-                    onPlay: (item: Song, itemIndex: number) => this.playRecommend(item, itemIndex)
-                  })
-                }
-                .margin({ bottom: 1 })
-              }, (song: Song) => song.songId.toString())
-            }
-            .layoutWeight(1)
-            .scrollBar(BarState.Off)
-            .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
-          }
-          .layoutWeight(1)
-        } else {
           List() {
-            ForEach(this.songs, (song: Song, index: number) => {
+            ForEach(this.recommendSongs, (song: Song, index: number) => {
               ListItem() {
                 SongRow({
                   song: song,
                   index: index,
-                  onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex)
+                  active: this.currentTrackId === song.songId.toString(),
+                  onPlay: (item: Song, itemIndex: number) => this.play(this.recommendSongs, item, itemIndex)
                 })
               }
-              .margin({ bottom: 1 })
             }, (song: Song) => song.songId.toString())
           }
           .layoutWeight(1)
           .scrollBar(BarState.Off)
-          .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+          .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
         }
+        .layoutWeight(1)
+        .width('100%')
+      } else if (this.activeTab === 0) {
+        this.buildSongList()
       } else if (this.activeTab === 1) {
-        List() {
-          ForEach(this.artists, (artist: Artist) => {
-            ListItem() {
-              Row() {
-                Image(artist.avatar ? artist.avatar : $r('app.media.default_avatar'))
-                  .width(50)
-                  .height(50)
-                  .borderRadius(ThemeUtil.getBorderRadius('full'))
-                  .objectFit(ImageFit.Cover)
-                  .margin({ right: ThemeUtil.getSpacing('md') })
-                Text(artist.artistName)
-                  .fontSize(ThemeUtil.getFontSize('md'))
-                  .fontColor(ThemeUtil.getColor('textPrimary'))
-                  .layoutWeight(1)
-                Image($r('app.media.arrow_right'))
-                  .width(16)
-                  .height(16)
-              }
-              .width('100%')
-              .height(70)
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-              .onClick(() => this.goToArtist(artist))
-            }
-            .margin({ bottom: 1 })
-          }, (artist: Artist) => artist.artistId.toString())
-        }
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        this.buildArtistList()
       } else {
-        List() {
-          ForEach(this.playlists, (playlist: RecommendedPlaylist) => {
-            ListItem() {
-              Row() {
-                Image(playlist.coverUrl ? playlist.coverUrl : $r('app.media.default_cover'))
-                  .width(50)
-                  .height(50)
-                  .borderRadius(ThemeUtil.getBorderRadius('sm'))
-                  .objectFit(ImageFit.Cover)
-                  .margin({ right: ThemeUtil.getSpacing('md') })
-                Text(playlist.title)
-                  .fontSize(ThemeUtil.getFontSize('md'))
-                  .fontColor(ThemeUtil.getColor('textPrimary'))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                Image($r('app.media.arrow_right'))
-                  .width(16)
-                  .height(16)
-              }
-              .width('100%')
-              .height(70)
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-              .onClick(() => this.goToPlaylist(playlist))
-            }
-            .margin({ bottom: 1 })
-          }, (playlist: RecommendedPlaylist) => playlist.playlistId.toString())
-        }
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        this.buildPlaylistList()
       }
     }
-    .width('100%')
     .layoutWeight(1)
+    .width('100%')
+  }
+
+  @Builder
+  private buildSongList() {
+    if (this.songs.length === 0) {
+      EmptyView({ message: '没有匹配的歌曲' })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.songs, (song: Song, index: number) => {
+          ListItem() {
+            SongRow({
+              song: song,
+              index: index,
+              active: this.currentTrackId === song.songId.toString(),
+              onPlay: (item: Song, itemIndex: number) => this.play(this.songs, item, itemIndex),
+              onLike: (item: Song) => this.toggleLike(item)
+            })
+          }
+        }, (song: Song) => song.songId.toString())
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider'), startMargin: 76, endMargin: ThemeUtil.getSpacing('md') })
+      .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
+    }
+  }
+
+  @Builder
+  private buildArtistList() {
+    if (this.artists.length === 0) {
+      EmptyView({ message: '没有匹配的歌手' })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.artists, (artist: Artist) => {
+          ListItem() {
+            Row() {
+              Image(SafeUtil.image(artist.avatar, $r('app.media.default_avatar')))
+                .width(52)
+                .height(52)
+                .borderRadius(ThemeUtil.getBorderRadius('full'))
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+              Text(artist.artistName)
+                .fontSize(ThemeUtil.getFontSize('md'))
+                .fontColor(ThemeUtil.getColor('textPrimary'))
+                .layoutWeight(1)
+                .margin({ left: ThemeUtil.getSpacing('md') })
+              Image($r('app.media.arrow_right'))
+                .width(16)
+                .height(16)
+                .opacity(0.45)
+            }
+            .width('100%')
+            .height(72)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .onClick(() => NavUtil.push('pages/Artist/ArtistDetailPage', { artistId: artist.artistId }))
+          }
+        }, (artist: Artist) => artist.artistId.toString())
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider'), startMargin: 80, endMargin: ThemeUtil.getSpacing('md') })
+      .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
+    }
+  }
+
+  @Builder
+  private buildPlaylistList() {
+    if (this.playlists.length === 0) {
+      EmptyView({ message: '没有匹配的歌单' })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.playlists, (playlist: Playlist) => {
+          ListItem() {
+            Row() {
+              Image(SafeUtil.image(playlist.coverUrl, $r('app.media.default_cover')))
+                .width(56)
+                .height(56)
+                .borderRadius(ThemeUtil.getBorderRadius('md'))
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+              Text(playlist.title)
+                .fontSize(ThemeUtil.getFontSize('md'))
+                .fontColor(ThemeUtil.getColor('textPrimary'))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+                .margin({ left: ThemeUtil.getSpacing('md') })
+              Image($r('app.media.arrow_right'))
+                .width(16)
+                .height(16)
+                .opacity(0.45)
+            }
+            .width('100%')
+            .height(76)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .onClick(() => NavUtil.push('pages/PlaylistDetail/PlaylistDetailPage', { playlistId: playlist.playlistId }))
+          }
+        }, (playlist: Playlist) => playlist.playlistId.toString())
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider'), startMargin: 84, endMargin: ThemeUtil.getSpacing('md') })
+      .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
+    }
   }
 }

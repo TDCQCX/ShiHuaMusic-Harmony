@@ -9,11 +9,12 @@
     "pages/User/FeedbackPage",
     "pages/Search/SearchPage",
     "pages/MyFavorites/MyFavoritesPage",
+    "pages/MyPlaylists/MyPlaylistsPage",
     "pages/RecentPlay/RecentPlayPage",
     "pages/PlaylistDetail/PlaylistDetailPage",
+    "pages/Playlist/PlaylistListPage",
     "pages/Artist/ArtistListPage",
     "pages/Artist/ArtistDetailPage",
-    "pages/Playlist/PlaylistListPage",
     "pages/PlayDetail/PlayDetailPage",
     "pages/PlayDetail/SongCommentPage",
     "pages/Rank/RankPage"

@@ -1,51 +1,73 @@
 /**
- * 歌单详情（收藏 / 歌曲 / 评论）
+ * 歌单详情：头图信息 + 播放全部/收藏 + 歌曲与评论切换
+ *
+ * 注意：后端 PlaylistDetailVO 的收藏状态字段是 likeStatus（不是 isCollected）。
  */
+import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
-import { FormatUtil } from '../../utils/FormatUtil';
-import { AddCommentRequest, Comment, NavParams, PlaylistDetail, Song, TrackModel } from '../../types/common';
+import { TrackMapper } from '../../utils/TrackMapper';
+import { Comment, NavParams, PlaylistDetail, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
+import { ErrorView } from '../../components/common/ErrorView';
 
 @Entry
 @Component
 struct PlaylistDetailPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State playlist: PlaylistDetail | null = null;
   @State isLoading: boolean = true;
-  @State activeTab: number = 0;
-  @State isCollected: boolean = false;
-  @State commentContent: string = '';
   @State errorMessage: string = '';
+  @State activeTab: number = 0;
+  @State commentInput: string = '';
+  @State submitting: boolean = false;
+  @State currentTrackId: string = '';
 
   private playlistId: number = 0;
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
 
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrackId = track.id;
+  };
+
   aboutToAppear(): void {
     const params = NavUtil.getParams() as NavParams;
-    if (params && params.playlistId !== undefined) {
+    if (params !== null && params !== undefined && params.playlistId !== undefined) {
       this.playlistId = params.playlistId;
     }
-    this.loadDetail();
+    this.audioManager.onTrackChange(this.trackListener);
+    const current: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (current !== null) {
+      this.currentTrackId = current.id;
+    }
+    this.load();
   }
 
-  private async loadDetail(): Promise<void> {
-    if (this.playlistId <= 0) {
-      this.isLoading = false;
-      return;
-    }
+  aboutToDisappear(): void {
+    this.audioManager.offTrackChange(this.trackListener);
+  }
+
+  private async load(): Promise<void> {
+    this.isLoading = true;
+    this.errorMessage = '';
     try {
       const result = await ApiService.getPlaylistDetail(this.playlistId);
       if (result.code === 0 && result.data) {
         this.playlist = result.data;
-        this.isCollected = result.data.isCollected;
       } else {
-        this.errorMessage = result.message || '获取歌单详情失败';
+        this.errorMessage = result.message;
       }
     } catch (error) {
       this.errorMessage = (error as Error).message;
@@ -54,64 +76,61 @@ struct PlaylistDetailPage {
     }
   }
 
-  private toTrackModel(song: Song): TrackModel {
-    const track: TrackModel = {
-      id: song.songId.toString(),
-      title: song.songName,
-      artist: song.artistName,
-      album: song.album,
-      cover: song.coverUrl,
-      url: song.audioUrl,
-      duration: Number(song.duration) * 1000,
-      likeStatus: song.likeStatus
-    };
-    return track;
+  private isCollected(): boolean {
+    return this.playlist !== null && this.playlist.likeStatus === 1;
   }
 
   private playAll(): void {
-    if (!this.playlist || this.playlist.songs.length === 0) {
+    const detail = this.playlist;
+    if (detail === null || detail.songs.length === 0) {
       return;
     }
-    const tracks: TrackModel[] = [];
-    this.playlist.songs.forEach((song: Song) => {
-      tracks.push(this.toTrackModel(song));
-    });
+    const tracks: TrackModel[] = TrackMapper.fromSongs(detail.songs);
     this.audioManager.setTrackList(tracks, 0);
     this.audioManager.play(0);
     this.globalData.addRecentPlay(tracks[0]);
   }
 
   private playSong(song: Song, index: number): void {
-    if (!this.playlist) {
+    const detail = this.playlist;
+    if (detail === null) {
       return;
     }
-    const tracks: TrackModel[] = [];
-    this.playlist.songs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
+    const tracks: TrackModel[] = TrackMapper.fromSongs(detail.songs);
     this.audioManager.setTrackList(tracks, index);
     this.audioManager.play(index);
-    this.globalData.addRecentPlay(tracks[index]);
+    if (index >= 0 && index < tracks.length) {
+      this.globalData.addRecentPlay(tracks[index]);
+    }
   }
 
-  private toggleCollect(): void {
+  private async toggleCollect(): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    if (this.isCollected) {
-      ApiService.cancelCollectPlaylist(this.playlistId).then((result) => {
-        if (result.code === 0) {
-          this.isCollected = false;
-        }
-      });
-    } else {
-      ApiService.collectPlaylist(this.playlistId).then((result) => {
-        if (result.code === 0) {
-          this.isCollected = true;
-        }
-      });
+    const detail = this.playlist;
+    if (detail === null) {
+      return;
     }
+    const nextStatus: number = detail.likeStatus === 1 ? 0 : 1;
+    try {
+      const result = nextStatus === 1
+        ? await ApiService.collectPlaylist(this.playlistId)
+        : await ApiService.cancelCollectPlaylist(this.playlistId);
+      if (result.code === 0) {
+        detail.likeStatus = nextStatus;
+        this.refresh();
+      }
+    } catch (error) {
+      console.error('收藏歌单失败: ' + JSON.stringify(error));
+    }
+  }
+
+  private refresh(): void {
+    const snapshot: PlaylistDetail | null = this.playlist;
+    this.playlist = null;
+    this.playlist = snapshot;
   }
 
   private async submitComment(): Promise<void> {
@@ -119,276 +138,309 @@ struct PlaylistDetailPage {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    const content = this.commentContent.trim();
-    if (!content) {
+    const content: string = this.commentInput.trim();
+    if (content.length === 0) {
       return;
     }
+    this.submitting = true;
     try {
-      const request: AddCommentRequest = {
-        playlistId: this.playlistId,
-        content: content
-      };
-      const result = await ApiService.addPlaylistComment(request);
+      const result = await ApiService.addPlaylistComment(this.playlistId, content);
       if (result.code === 0) {
-        this.commentContent = '';
-        await this.loadDetail();
+        this.commentInput = '';
+        await this.load();
+        this.activeTab = 1;
       }
     } catch (error) {
-      console.error('发布评论失败:', error);
+      console.error('发表评论失败: ' + JSON.stringify(error));
+    } finally {
+      this.submitting = false;
     }
   }
 
-  private likeComment(comment: Comment): void {
+  private async toggleCommentLike(comment: Comment): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    ApiService.likeComment(comment.commentId).then((result) => {
-      if (result.code === 0 && this.playlist) {
-        const comments = this.playlist.comments;
-        comments.forEach((item: Comment) => {
-          if (item.commentId === comment.commentId) {
-            item.likeCount++;
-          }
-        });
-        this.refreshPlaylist();
-      }
-    });
+    try {
+      await ApiService.likeComment(comment.commentId);
+      await this.load();
+      this.activeTab = 1;
+    } catch (error) {
+      console.error('点赞失败: ' + JSON.stringify(error));
+    }
   }
 
-  private deleteComment(comment: Comment): void {
-    ApiService.deleteComment(comment.commentId).then((result) => {
-      if (result.code === 0) {
-        this.loadDetail();
-      }
-    });
-  }
-
-  private refreshPlaylist(): void {
-    const snapshot = this.playlist;
-    this.playlist = null;
-    this.playlist = snapshot;
-  }
 
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text('歌单详情')
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Image($r('app.media.share'))
-          .width(24)
-          .height(24)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: '歌单详情' })
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
-      } else if (!this.playlist) {
-        EmptyView({ message: '歌单加载失败', subMessage: this.errorMessage })
+      } else if (this.playlist === null) {
+        ErrorView({ message: '无法加载歌单', subMessage: this.errorMessage, onRetry: () => this.load() })
           .layoutWeight(1)
       } else {
-        Scroll() {
-          Column() {
-            Row() {
-              Image(this.playlist ? this.playlist.coverUrl : '')
-                .width(120)
-                .height(120)
-                .borderRadius(ThemeUtil.getBorderRadius('lg'))
-                .objectFit(ImageFit.Cover)
-                .backgroundColor(ThemeUtil.getColor('surface'))
-              Column() {
-                Text(this.playlist ? this.playlist.title : '')
-                  .fontSize(ThemeUtil.getFontSize('lg'))
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(ThemeUtil.getColor('textPrimary'))
-                  .maxLines(2)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text('by ShiHua Music')
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(ThemeUtil.getColor('textHint'))
-                  .margin({ top: ThemeUtil.getSpacing('sm') })
-                Text((this.playlist ? this.playlist.songs.length : 0).toString() + ' 首歌曲')
-                  .fontSize(ThemeUtil.getFontSize('xs'))
-                  .fontColor(ThemeUtil.getColor('textHint'))
-                  .margin({ top: ThemeUtil.getSpacing('sm') })
+        List() {
+          ListItem() {
+            this.buildHeader()
+          }
+          ListItem() {
+            this.buildTabs()
+          }
+
+          if (this.activeTab === 0) {
+            if (this.playlist.songs.length === 0) {
+              ListItem() {
+                EmptyView({ message: '歌单里还没有歌曲' })
+                  .height(220)
               }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              .margin({ left: ThemeUtil.getSpacing('md') })
-            }
-            .width('100%')
-            .padding(ThemeUtil.getSpacing('md'))
-
-            if (this.playlist && this.playlist.introduction.length > 0) {
-              Text(this.playlist.introduction)
-                .fontSize(ThemeUtil.getFontSize('sm'))
-                .fontColor(ThemeUtil.getColor('textSecondary'))
-                .maxLines(3)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
-                .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
-            }
-
-            Row() {
-              Row() {
-                Image($r('app.media.play'))
-                  .width(18)
-                  .height(18)
-                  .margin({ right: 6 })
-                Text('播放全部')
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(ThemeUtil.getColor('textPrimary'))
-              }
-              .height(40)
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-              .backgroundColor(ThemeUtil.getColor('surface'))
-              .borderRadius(ThemeUtil.getBorderRadius('full'))
-              .onClick(() => this.playAll())
-
-              Row() {
-                Image(this.isCollected ? $r('app.media.like_active') : $r('app.media.like'))
-                  .width(18)
-                  .height(18)
-                  .margin({ right: 6 })
-                Text(this.isCollected ? '已收藏' : '收藏')
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(this.isCollected ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textPrimary'))
-              }
-              .height(40)
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-              .backgroundColor(ThemeUtil.getColor('surface'))
-              .borderRadius(ThemeUtil.getBorderRadius('full'))
-              .margin({ left: ThemeUtil.getSpacing('md') })
-              .onClick(() => this.toggleCollect())
-            }
-            .width('100%')
-            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-            .margin({ bottom: ThemeUtil.getSpacing('sm') })
-
-            Row() {
-              Text('歌曲 (' + (this.playlist ? this.playlist.songs.length : 0).toString() + ')')
-                .fontSize(ThemeUtil.getFontSize('md'))
-                .fontColor(this.activeTab === 0 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textHint'))
-                .fontWeight(this.activeTab === 0 ? FontWeight.Bold : FontWeight.Normal)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => this.activeTab = 0)
-              Text('评论 (' + (this.playlist ? this.playlist.comments.length : 0).toString() + ')')
-                .fontSize(ThemeUtil.getFontSize('md'))
-                .fontColor(this.activeTab === 1 ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textHint'))
-                .fontWeight(this.activeTab === 1 ? FontWeight.Bold : FontWeight.Normal)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => this.activeTab = 1)
-            }
-            .width('100%')
-            .height(48)
-            .backgroundColor(ThemeUtil.getColor('surface'))
-
-            if (this.activeTab === 0 && this.playlist) {
+            } else {
               ForEach(this.playlist.songs, (song: Song, index: number) => {
-                SongRow({
-                  song: song,
-                  index: index,
-                  onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex)
-                })
+                ListItem() {
+                  SongRow({
+                    song: song,
+                    index: index,
+                    active: this.currentTrackId === song.songId.toString(),
+                    onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex)
+                  })
+                }
               }, (song: Song) => song.songId.toString())
             }
-
-            if (this.activeTab === 1 && this.playlist) {
-              Column() {
-                TextArea({ placeholder: '说点什么吧', text: this.commentContent })
-                  .width('100%')
-                  .height(80)
-                  .backgroundColor(ThemeUtil.getColor('surface'))
-                  .borderRadius(ThemeUtil.getBorderRadius('sm'))
-                  .onChange((value: string) => {
-                    this.commentContent = value;
-                  })
-                Button('发布')
-                  .width(100)
-                  .height(36)
-                  .fontSize(ThemeUtil.getFontSize('sm'))
-                  .fontColor(ThemeUtil.getColor('onPrimary'))
-                  .backgroundColor(ThemeUtil.getColor('primary'))
-                  .borderRadius(ThemeUtil.getBorderRadius('full'))
-                  .margin({ top: ThemeUtil.getSpacing('sm') })
-                  .enabled(this.commentContent.trim().length > 0)
-                  .onClick(() => this.submitComment())
-
-                ForEach(this.playlist.comments, (comment: Comment) => {
-                  Row() {
-                    Image(comment.userAvatar ? comment.userAvatar : $r('app.media.default_avatar'))
-                      .width(36)
-                      .height(36)
-                      .borderRadius(ThemeUtil.getBorderRadius('full'))
-                      .objectFit(ImageFit.Cover)
-                      .margin({ right: ThemeUtil.getSpacing('sm') })
-                    Column() {
-                      Text(comment.username)
-                        .fontSize(ThemeUtil.getFontSize('sm'))
-                        .fontColor(ThemeUtil.getColor('primary'))
-                      Text(comment.content)
-                        .fontSize(ThemeUtil.getFontSize('sm'))
-                        .fontColor(ThemeUtil.getColor('textPrimary'))
-                        .margin({ top: 4 })
-                      Row() {
-                        Text(comment.createTime)
-                          .fontSize(ThemeUtil.getFontSize('xs'))
-                          .fontColor(ThemeUtil.getColor('textHint'))
-                        Blank()
-                        Text(comment.likeCount.toString())
-                          .fontSize(ThemeUtil.getFontSize('xs'))
-                          .fontColor(ThemeUtil.getColor('textHint'))
-                          .onClick(() => this.likeComment(comment))
-                        Text('删除')
-                          .fontSize(ThemeUtil.getFontSize('xs'))
-                          .fontColor(ThemeUtil.getColor('error'))
-                          .margin({ left: ThemeUtil.getSpacing('md') })
-                          .onClick(() => this.deleteComment(comment))
-                      }
-                      .width('100%')
-                      .margin({ top: 4 })
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-                  }
-                  .width('100%')
-                  .padding(ThemeUtil.getSpacing('md'))
-                }, (comment: Comment) => comment.commentId.toString())
+          } else {
+            ListItem() {
+              this.buildCommentComposer()
+            }
+            if (this.playlist.comments.length === 0) {
+              ListItem() {
+                EmptyView({ message: '还没有评论', subMessage: '来说点什么吧' })
+                  .height(200)
               }
-              .width('100%')
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            } else {
+              ForEach(this.playlist.comments, (comment: Comment) => {
+                ListItem() {
+                  this.commentItem(comment)
+                }
+              }, (comment: Comment) => comment.commentId.toString())
             }
           }
-          .width('100%')
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
+        .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
       }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
+
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
+  }
+
+  @Builder
+  private buildHeader() {
+    Column() {
+      Row() {
+        Image(SafeUtil.image(this.playlist !== null ? this.playlist.coverUrl : null, $r('app.media.default_cover')))
+          .width(118)
+          .height(118)
+          .borderRadius(ThemeUtil.getBorderRadius('lg'))
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+          .shadow(ThemeUtil.elevation(2))
+
+        Column() {
+          Text(this.playlist !== null ? this.playlist.title : '')
+            .fontSize(ThemeUtil.getFontSize('lg'))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ThemeUtil.getColor('textPrimary'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Text('ShiHua Music')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .margin({ top: ThemeUtil.getSpacing('sm') })
+
+          Text(this.playlist !== null ? this.playlist.songs.length.toString() + ' 首歌曲' : '')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .margin({ top: 4 })
+
+          Row({ space: ThemeUtil.getSpacing('sm') }) {
+            Row({ space: 5 }) {
+              Image($r('app.media.play'))
+                .width(13)
+                .height(13)
+              Text('播放全部')
+                .fontSize(ThemeUtil.getFontSize('xs'))
+            }
+            .height(34)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .backgroundColor(ThemeUtil.getColor('primary'))
+            .borderRadius(ThemeUtil.getBorderRadius('full'))
+            .onClick(() => this.playAll())
+
+            Row({ space: 5 }) {
+              Image(this.isCollected() ? $r('app.media.like_active') : $r('app.media.like'))
+                .width(14)
+                .height(14)
+              Text(this.isCollected() ? '已收藏' : '收藏')
+                .fontSize(ThemeUtil.getFontSize('xs'))
+                .fontColor(this.isCollected() ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textPrimary'))
+            }
+            .height(34)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+            .borderRadius(ThemeUtil.getBorderRadius('full'))
+            .onClick(() => this.toggleCollect())
+          }
+          .margin({ top: ThemeUtil.getSpacing('md') })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: ThemeUtil.getSpacing('md') })
+      }
+      .width('100%')
+
+      if (this.playlist !== null && SafeUtil.hasText(this.playlist.introduction)) {
+        Text(SafeUtil.text(this.playlist.introduction))
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('textSecondary'))
+          .lineHeight(21)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .margin({ top: ThemeUtil.getSpacing('md') })
+      }
+    }
+    .width('100%')
+    .padding(ThemeUtil.getSpacing('md'))
+  }
+
+  @Builder
+  private buildTabs() {
+    Row() {
+      ForEach(['歌曲', '评论'], (label: string, index: number) => {
+        Column() {
+          Text(label + (index === 0 && this.playlist !== null
+            ? ' (' + this.playlist.songs.length.toString() + ')'
+            : (index === 1 && this.playlist !== null ? ' (' + this.playlist.comments.length.toString() + ')' : '')))
+            .fontSize(ThemeUtil.getFontSize('md'))
+            .fontWeight(this.activeTab === index ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.activeTab === index ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textSecondary'))
+          Row()
+            .width(this.activeTab === index ? 28 : 0)
+            .height(2.5)
+            .borderRadius(2)
+            .backgroundColor(ThemeUtil.getColor('primary'))
+            .margin({ top: 6 })
+            .animation({ duration: Motion.FAST, curve: Curve.EaseOut })
+        }
+        .layoutWeight(1)
+        .height(48)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => this.activeTab = index)
+      }, (label: string) => label)
+    }
+    .width('100%')
+    .margin({ bottom: ThemeUtil.getSpacing('sm') })
+  }
+
+  @Builder
+  private buildCommentComposer() {
+    Column() {
+      TextArea({ placeholder: '说点什么吧', text: this.commentInput })
+        .width('100%')
+        .height(78)
+        .backgroundColor(ThemeUtil.getColor('surface'))
+        .borderRadius(ThemeUtil.getBorderRadius('md'))
+        .onChange((value: string) => this.commentInput = value)
+
+      Row() {
+        Blank()
+        Button(this.submitting ? '发布中' : '发布')
+          .height(36)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('onPrimary'))
+          .backgroundColor(ThemeUtil.getColor('primary'))
+          .borderRadius(ThemeUtil.getBorderRadius('full'))
+          .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('lg') })
+          .enabled(!this.submitting && this.commentInput.trim().length > 0)
+          .onClick(() => this.submitComment())
+      }
+      .width('100%')
+      .margin({ top: ThemeUtil.getSpacing('sm') })
+    }
+    .width('100%')
+    .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
+  }
+
+  @Builder
+  private commentItem(comment: Comment) {
+    Row() {
+      Image(SafeUtil.image(comment.userAvatar, $r('app.media.default_avatar')))
+        .width(40)
+        .height(40)
+        .borderRadius(ThemeUtil.getBorderRadius('full'))
+        .objectFit(ImageFit.Cover)
+        .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+
+      Column() {
+        Text(comment.username)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ThemeUtil.getColor('textSecondary'))
+        Text(comment.content)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('textPrimary'))
+          .margin({ top: 5 })
+        Row() {
+          Text(comment.createTime)
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+          Blank()
+          Row({ space: 4 }) {
+            Image($r('app.media.comment'))
+              .width(13)
+              .height(13)
+              .opacity(0.55)
+            Text(comment.likeCount.toString())
+              .fontSize(ThemeUtil.getFontSize('xs'))
+              .fontColor(ThemeUtil.getColor('textHint'))
+          }
+          .onClick(() => this.toggleCommentLike(comment))
+        }
+        .width('100%')
+        .margin({ top: 6 })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .margin({ left: ThemeUtil.getSpacing('sm') })
+    }
+    .width('100%')
+    .padding(ThemeUtil.getSpacing('md'))
   }
 }

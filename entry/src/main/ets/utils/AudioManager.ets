@@ -1,10 +1,22 @@
 /**
- * 音频播放引擎（单例，ArkTS 规范）
- * 基于 AVPlayer（@ohos.multimedia.media），对齐 music-client 播放行为
+ * 音频播放引擎（单例）
+ *
+ * 基于 AVPlayer，对齐 music-client 的播放行为：
+ * - 顺序 / 随机 / 列表循环 / 单曲循环
+ * - 播放/暂停/上一首/下一首/进度跳转/音量/音质
+ * - 播放列表增删、持久化与恢复
+ * - 与系统媒体会话（通知栏 / 锁屏 / 播控中心）双向同步
+ *
+ * 关键修复：
+ * 1. 播放结束只在一个入口处理（此前 stateChange、timeUpdate 兜底与 UI 监听
+ *    三方同时调用 next()，导致一次播完连跳 2~3 首）。
+ * 2. 引擎内部不再触发「切歌」，只广播 COMPLETED；由此处统一决定下一首。
+ * 3. 音量在每次设置媒体源后重新下发（AVPlayer 切换音源会重置音量）。
  */
 import { media } from '@kit.MediaKit';
 import { avSession } from '@kit.AVSessionKit';
 import { ApiService } from '../api/ApiService';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { MediaSessionManager } from './MediaSessionManager';
 import { StorageUtil } from './StorageUtil';
 import { PlayMode, PlayerState, TrackModel } from '../types/common';
@@ -14,9 +26,11 @@ export type ProgressListener = (currentTime: number, duration: number) => void;
 export type TrackChangeListener = (track: TrackModel, index: number) => void;
 export type StateListener = (state: PlayerState) => void;
 export type PlayModeListener = (mode: PlayMode) => void;
+export type TrackListListener = (tracks: TrackModel[], currentIndex: number) => void;
 
 export class AudioManager {
   private static instance: AudioManager | null = null;
+
   private avPlayer: media.AVPlayer | null = null;
   private trackList: TrackModel[] = [];
   private currentIndex: number = -1;
@@ -24,22 +38,32 @@ export class AudioManager {
   private playMode: PlayMode = PlayMode.ORDER;
   private currentTime: number = 0;
   private duration: number = 0;
-  private volume: number = 50;
+  private volume: number = 100;
   private quality: string = 'exhigh';
-  private pendingUrl: string = '';
   private prepared: boolean = false;
+
+  /** 防止重复处理「播放结束」 */
+  private playEndHandled: boolean = false;
+  /** 已排定的结束处理，避免 100ms 轮询重复触发 */
+  private playEndScheduled: boolean = false;
+  /**
+   * 播放令牌：每次发起新的播放/切歌都会自增。
+   * 异步流程（prepare、waitForState、播放结束回调）完成后比对令牌，
+   * 若已被更新的请求取代则直接放弃，避免快速连点时旧流程覆盖新状态。
+   */
+  private playToken: number = 0;
+  /** 正在切歌（仅用于防止 UI 重复触发同一操作） */
+  private switching: boolean = false;
+
   private mediaSession: MediaSessionManager = MediaSessionManager.getInstance();
   private lastSessionUpdateTime: number = 0;
-  // 播放结束处理标记：防止 completed 事件与轮询兜底重复触发自动切歌
-  private playEndHandled: boolean = false;
-  // 已排定自动切歌（timeUpdate 每 100ms 触发，避免在等待窗口内重复排定）
-  private playEndScheduled: boolean = false;
 
   private playListeners: PlayStatusListener[] = [];
   private progressListeners: ProgressListener[] = [];
   private trackListeners: TrackChangeListener[] = [];
   private stateListeners: StateListener[] = [];
   private playModeListeners: PlayModeListener[] = [];
+  private trackListListeners: TrackListListener[] = [];
 
   private constructor() {
   }
@@ -52,159 +76,108 @@ export class AudioManager {
   }
 
   /**
-   * 恢复上次播放状态（应用启动时调用）
+   * 恢复上次的播放设置与播放列表（应用启动时调用）
    */
   async restore(): Promise<void> {
-    const volume = await StorageUtil.getNumber('audio_volume', 50);
-    this.volume = Math.max(0, Math.min(100, volume));
-    const quality = await StorageUtil.getString('audio_quality', 'exhigh');
-    this.quality = quality;
-    const mode = await StorageUtil.getNumber('audio_play_mode', PlayMode.ORDER);
-    this.playMode = mode as PlayMode;
-    const trackList = await StorageUtil.getObject<TrackModel[]>('audio_track_list', null);
-    const currentIndex = await StorageUtil.getNumber('audio_current_index', 0);
-    if (trackList && trackList.length > 0) {
-      this.trackList = trackList;
-      if (currentIndex >= 0 && currentIndex < trackList.length) {
-        this.currentIndex = currentIndex;
-      }
+    this.volume = this.clamp(await StorageUtil.getNumber('audio_volume', 100), 0, 100);
+    this.quality = await StorageUtil.getString('audio_quality', 'exhigh');
+    this.playMode = (await StorageUtil.getNumber('audio_play_mode', PlayMode.ORDER)) as PlayMode;
+    const savedList = await StorageUtil.getObject<TrackModel[]>('audio_track_list', null);
+    const savedIndex = await StorageUtil.getNumber('audio_current_index', -1);
+    if (savedList && savedList.length > 0) {
+      this.trackList = savedList;
+      this.currentIndex = savedIndex >= 0 && savedIndex < savedList.length ? savedIndex : 0;
+      this.notifyTrackList();
     }
-  }
-
-  /**
-   * 创建 AVPlayer（惰性初始化）
-   */
-  private async ensurePlayer(): Promise<void> {
-    if (this.avPlayer !== null) {
-      return;
-    }
-    try {
-      this.avPlayer = await this.createPlayer();
-    } catch (error) {
-      console.error('初始化播放器失败:', JSON.stringify(error));
-    }
-  }
-
-  /**
-   * 创建全新 AVPlayer 并绑定事件与媒体会话命令
-   */
-  private async createPlayer(): Promise<media.AVPlayer> {
-    try {
-      const player = await media.createAVPlayer();
-      this.setupEvents(player);
-      this.mediaSession.onPlayCommand = () => {
-        this.playFromSession();
-      };
-      this.mediaSession.onPauseCommand = () => {
-        this.pauseFromSession();
-      };
-      this.mediaSession.onNextCommand = () => {
-        this.next();
-      };
-      this.mediaSession.onPreviousCommand = () => {
-        this.previous();
-      };
-      this.mediaSession.onSeekCommand = (positionMs: number) => {
-        // 通知栏/播控中心拖动进度条：直接跳转并同步播放状态
-        this.seekTo(positionMs);
-      };
-      this.mediaSession.onLoopModeCommand = (mode: avSession.LoopMode, isTarget: boolean) => {
-        // setLoopMode：系统上报的是“当前”模式，由应用自行决定下一模式；
-        // setTargetLoopMode：系统上报的是用户选定的“目标”模式，直接应用即可。
-        const current = MediaSessionManager.mapToPlayMode(mode);
-        const next = isTarget ? current : AudioManager.nextMode(current);
-        console.info('通知栏循环模式命令：' + (isTarget ? '目标' : '切换') + '，' + current + ' -> ' + next);
-        this.setPlayMode(next);
-      };
-      this.mediaSession.onToggleFavoriteCommand = () => {
-        this.toggleFavoriteFromSession();
-      };
-      return player;
-    } catch (error) {
-      console.error('创建播放器失败:', JSON.stringify(error));
-      throw error as Error;
-    }
-  }
-
-  private setupEvents(player: media.AVPlayer): void {
-    if (player === null) {
-      return;
-    }
-    player.on('stateChange', (state: media.AVPlayerState) => {
-      if (state === 'playing') {
-        this.playerState = PlayerState.PLAYING;
-        this.notifyPlay(true);
-        this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
-      } else if (state === 'paused') {
-        this.playerState = PlayerState.PAUSED;
-        this.notifyPlay(false);
-        this.mediaSession.updateState(PlayerState.PAUSED, this.currentTime);
-      } else if (state === 'stopped') {
-        this.playerState = PlayerState.STOPPED;
-        this.notifyPlay(false);
-        this.mediaSession.updateState(PlayerState.STOPPED, 0);
-      } else if (state === 'completed') {
-        this.playerState = PlayerState.COMPLETED;
-        this.notifyPlay(false);
-        this.mediaSession.updateState(PlayerState.COMPLETED, this.duration);
-        this.schedulePlayEnd();
-      } else if (state === 'error') {
-        this.playerState = PlayerState.ERROR;
-        this.notifyPlay(false);
-      }
-      this.notifyState(this.playerState);
-    });
-    player.on('timeUpdate', (time: number) => {
-      this.currentTime = time;
-      this.notifyProgress(this.currentTime, this.duration);
-      // 节流：每秒向通知栏同步一次播放进度
-      const now = Date.now();
-      if (now - this.lastSessionUpdateTime > 1000) {
-        this.lastSessionUpdateTime = now;
-        this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
-      }
-      // 兜底：部分设备/网络流不派发 completed 事件（日志可见
-      // “OnEndOfStream is called / can not find EndOfStream callback”），
-      // 依赖 timeUpdate（约每 100ms 上报一次）与 player.state 检测播完并自动切歌
-      this.checkPlayEnd();
-    });
-    player.on('durationUpdate', (duration: number) => {
-      this.duration = duration;
-      this.notifyProgress(this.currentTime, this.duration);
-    });
-    player.on('error', (error: Error) => {
-      console.error('播放错误:', JSON.stringify(error));
-      this.playerState = PlayerState.ERROR;
-      this.notifyState(this.playerState);
-    });
   }
 
   // ========== 播放列表管理 ==========
+
   setTrackList(list: TrackModel[], index: number = 0): void {
-    this.trackList = list;
-    if (index >= 0 && index < list.length) {
-      this.currentIndex = index;
-    } else if (list.length > 0) {
-      this.currentIndex = 0;
-    } else {
+    this.trackList = list.slice();
+    if (list.length === 0) {
       this.currentIndex = -1;
+    } else {
+      this.currentIndex = index >= 0 && index < list.length ? index : 0;
     }
     this.persistTrackList();
+    this.notifyTrackList();
+    // 同步播放队列到通知栏/播控中心，使系统面板可以展示列表
+    this.mediaSession.setQueue(this.trackList, this.currentIndex);
+  }
+
+  /** 清空所有曲目的收藏态（退出登录时调用） */
+  clearAllLikeStatus(): void {
+    this.trackList.forEach((track: TrackModel) => track.likeStatus = 0);
+    this.notifyTrackList();
+    const current: TrackModel | null = this.getCurrentTrack();
+    if (current !== null) {
+      this.notifyTrack(current, this.currentIndex);
+    }
+  }
+
+  getTrackList(): TrackModel[] {
+    return this.trackList;
+  }
+
+  getCurrentIndex(): number {
+    return this.currentIndex;
+  }
+
+  setCurrentIndex(index: number): void {
+    if (index >= 0 && index < this.trackList.length) {
+      this.currentIndex = index;
+    }
+  }
+
+  deleteTrack(id: string): void {
+    const index = this.trackList.findIndex((track: TrackModel) => track.id === id);
+    if (index < 0) {
+      return;
+    }
+    const removingCurrent: boolean = index === this.currentIndex;
+    this.trackList.splice(index, 1);
+    if (this.trackList.length === 0) {
+      this.currentIndex = -1;
+      this.stop();
+    } else if (index < this.currentIndex) {
+      this.currentIndex--;
+    } else if (removingCurrent) {
+      this.currentIndex = Math.min(index, this.trackList.length - 1);
+      this.play();
+    }
+    this.persistTrackList();
+    this.notifyTrackList();
+    this.mediaSession.setQueue(this.trackList, this.currentIndex);
+  }
+
+  clearTrackList(): void {
+    this.playToken++;
+    this.trackList = [];
+    this.currentIndex = -1;
+    this.currentTime = 0;
+    this.duration = 0;
+    this.stop();
+    this.persistTrackList();
+    this.notifyTrackList();
+    this.mediaSession.setQueue(this.trackList, this.currentIndex);
+    this.notifyProgress(0, 0);
   }
 
   /**
-   * 统一更新歌曲收藏状态：同步播放列表、所有 UI 与通知栏
+   * 统一更新歌曲收藏状态，同步播放列表、音乐页与系统媒体会话
    */
   setLikeStatus(songId: number, status: number): void {
     let currentChanged: boolean = false;
     this.trackList.forEach((track: TrackModel) => {
       if (Number(track.id) === songId) {
         track.likeStatus = status;
-        if (this.currentIndex >= 0 && this.trackList[this.currentIndex] === track) {
+        if (this.trackList[this.currentIndex] === track) {
           currentChanged = true;
         }
       }
     });
+    this.notifyTrackList();
     if (currentChanged) {
       const track = this.getCurrentTrack();
       if (track) {
@@ -214,52 +187,8 @@ export class AudioManager {
     }
   }
 
-  getTrackList(): TrackModel[] {
-    return this.trackList;
-  }
-
-  addTrack(track: TrackModel): void {
-    const existingIndex = this.findTrackIndex(track.id);
-    if (existingIndex > -1) {
-      this.currentIndex = existingIndex;
-      return;
-    }
-    this.trackList.push(track);
-    this.currentIndex = this.trackList.length - 1;
-  }
-
-  deleteTrack(id: string): void {
-    const index = this.findTrackIndex(id);
-    if (index > -1) {
-      this.trackList.splice(index, 1);
-      if (this.currentIndex > index) {
-        this.currentIndex--;
-      } else if (this.currentIndex === index) {
-        this.currentIndex = this.trackList.length > 0 ? Math.min(index, this.trackList.length - 1) : -1;
-      }
-    }
-    this.persistTrackList();
-  }
-
-  clearTrackList(): void {
-    this.trackList = [];
-    this.currentIndex = -1;
-    this.stop();
-    this.persistTrackList();
-  }
-
-  private findTrackIndex(id: string): number {
-    return this.trackList.findIndex((track: TrackModel) => track.id === id);
-  }
-
-  private updateTrackInList(track: TrackModel): void {
-    const index = this.findTrackIndex(track.id);
-    if (index > -1) {
-      this.trackList[index] = track;
-    }
-  }
-
   // ========== 播放控制 ==========
+
   async play(index?: number): Promise<void> {
     if (index !== undefined && index >= 0 && index < this.trackList.length) {
       this.currentIndex = index;
@@ -267,95 +196,52 @@ export class AudioManager {
     if (this.trackList.length === 0 || this.currentIndex < 0) {
       return;
     }
+    // 领取本次播放令牌：后续任何一步若发现令牌已过期，说明用户已切到别的歌
+    const token: number = ++this.playToken;
     const track = this.trackList[this.currentIndex];
     await this.ensurePlayer();
-    if (this.avPlayer === null) {
+    if (this.avPlayer === null || token !== this.playToken) {
       return;
     }
     await this.resolveTrackUrl(track);
+    if (token !== this.playToken) {
+      return;
+    }
     if (!track.url) {
-      this.playerState = PlayerState.ERROR;
-      this.notifyState(this.playerState);
+      this.failWith('无法获取播放地址');
       return;
     }
     try {
-      // 参照小程序 audioManager：每次播放都重新设置音频源后再 play
+      this.switching = true;
       await this.switchTrack(track.url);
+      if (token !== this.playToken) {
+        return;
+      }
       await this.avPlayer.play();
-      // 确认真正进入播放状态（避免状态属性滞后误判）
       await this.waitForState(this.avPlayer, 'playing', 3000);
-      // 主动同步播放状态，确保 UI 立即切换（不依赖事件时序）
+      if (token !== this.playToken) {
+        return;
+      }
       this.playerState = PlayerState.PLAYING;
-      this.notifyPlay(true);
       this.playEndHandled = false;
       this.playEndScheduled = false;
-      this.pendingUrl = track.url;
+      this.notifyPlay(true);
+      this.notifyState(this.playerState);
       this.notifyTrack(track, this.currentIndex);
+      // 先同步当前下标，再推送媒体信息，避免播控中心高亮滞后一首
+      this.mediaSession.updateCurrentIndex(this.currentIndex);
       this.mediaSession.updateSession(track, PlayerState.PLAYING, this.playMode);
       this.persistTrackList();
     } catch (error) {
-      console.error('播放失败:', JSON.stringify(error));
-      this.playerState = PlayerState.ERROR;
-      this.notifyState(this.playerState);
+      if (token === this.playToken) {
+        this.failWith('播放失败，请稍后重试');
+      }
+      console.error('播放失败: ' + JSON.stringify(error));
+    } finally {
+      if (token === this.playToken) {
+        this.switching = false;
+      }
     }
-  }
-
-  /**
-   * 切换歌曲：参照小程序 audioManager（src = 新地址; play()）
-   * AVPlayer 对应：reset → setMediaSource → prepare → play
-   */
-  private async switchTrack(url: string): Promise<void> {
-    try {
-      if (this.avPlayer === null) {
-        this.avPlayer = await this.createPlayer();
-      } else if (this.avPlayer.state !== 'idle') {
-        // reset 仅在非 idle 状态可用（idle 为刚创建状态，直接 setMediaSource）
-        // reset 后回到 idle，可重新设置媒体源
-        await this.avPlayer.reset();
-      }
-      this.prepared = false;
-      const player = this.avPlayer;
-      const source = media.createMediaSourceWithUrl(url);
-      await player.setMediaSource(source);
-      // setMediaSource 的 Promise 返回时状态可能尚未更新为 initialized，必须等待状态事件
-      const initReady: boolean = await this.waitForState(player, 'initialized', 3000);
-      if (!initReady) {
-        throw new Error('音频源初始化超时');
-      }
-      await player.prepare();
-      const prepared: boolean = await this.waitForState(player, 'prepared', 5000);
-      if (!prepared) {
-        throw new Error('音频准备超时');
-      }
-      this.prepared = true;
-    } catch (error) {
-      console.error('加载音频源失败:', JSON.stringify(error));
-      throw error as Error;
-    }
-  }
-
-  /**
-   * 等待 AVPlayer 进入指定状态（基于 stateChange 事件）
-   */
-  private waitForState(player: media.AVPlayer, target: media.AVPlayerState, timeoutMs: number): Promise<boolean> {
-    return new Promise((resolve: (result: boolean) => void) => {
-      if (player.state === target) {
-        resolve(true);
-        return;
-      }
-      const handler = (state: media.AVPlayerState) => {
-        if (state === target) {
-          player.off('stateChange', handler);
-          clearTimeout(timer);
-          resolve(true);
-        }
-      };
-      const timer = setTimeout(() => {
-        player.off('stateChange', handler);
-        resolve(false);
-      }, timeoutMs);
-      player.on('stateChange', handler);
-    });
   }
 
   async pause(): Promise<void> {
@@ -364,9 +250,11 @@ export class AudioManager {
         await this.avPlayer.pause();
         this.playerState = PlayerState.PAUSED;
         this.notifyPlay(false);
+        this.notifyState(this.playerState);
+        this.mediaSession.updateState(PlayerState.PAUSED, this.currentTime);
       }
     } catch (error) {
-      console.error('暂停播放失败:', JSON.stringify(error));
+      console.error('暂停失败: ' + JSON.stringify(error));
     }
   }
 
@@ -376,27 +264,18 @@ export class AudioManager {
         await this.avPlayer.play();
         this.playerState = PlayerState.PLAYING;
         this.notifyPlay(true);
+        this.notifyState(this.playerState);
+        this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
       }
     } catch (error) {
-      console.error('恢复播放失败:', JSON.stringify(error));
-    }
-  }
-
-  async stop(): Promise<void> {
-    if (this.avPlayer !== null) {
-      try {
-        if (this.avPlayer.state === 'playing' || this.avPlayer.state === 'paused' ||
-          this.avPlayer.state === 'prepared' || this.avPlayer.state === 'completed') {
-          await this.avPlayer.stop();
-        }
-        this.prepared = false;
-      } catch (error) {
-        console.error('停止播放失败:', JSON.stringify(error));
-      }
+      console.error('恢复播放失败: ' + JSON.stringify(error));
     }
   }
 
   async togglePlayPause(): Promise<void> {
+    if (this.switching) {
+      return;
+    }
     if (this.playerState === PlayerState.PLAYING) {
       await this.pause();
     } else if (this.playerState === PlayerState.PAUSED) {
@@ -406,69 +285,101 @@ export class AudioManager {
     }
   }
 
+  async stop(): Promise<void> {
+    this.playToken++;
+    try {
+      if (this.avPlayer !== null) {
+        await this.releasePlayer();
+      }
+      this.playerState = PlayerState.STOPPED;
+      this.prepared = false;
+      this.notifyPlay(false);
+    } catch (error) {
+      console.error('停止播放失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /** 下一首（顺序/列表循环/随机） */
   async next(): Promise<void> {
-    if (this.trackList.length === 0) {
+    if (this.trackList.length === 0 || this.switching) {
       return;
     }
-    if (this.playMode === PlayMode.SHUFFLE) {
-      this.currentIndex = Math.floor(Math.random() * this.trackList.length);
-    } else if (this.playMode === PlayMode.SINGLE) {
-      await this.seekTo(0);
-      await this.play();
-      return;
-    } else {
-      if (this.currentIndex < this.trackList.length - 1) {
-        this.currentIndex++;
-      } else {
-        this.currentIndex = 0;
-      }
-    }
-    await this.play();
+    await this.moveTo(this.currentIndex + 1);
   }
 
+  /** 上一首 */
   async previous(): Promise<void> {
-    if (this.trackList.length === 0) {
+    if (this.trackList.length === 0 || this.switching) {
+      return;
+    }
+    // 播放超过 3 秒时，「上一首」先回到本曲开头（与主流播放器一致）
+    if (this.currentTime > 3000) {
+      await this.seekTo(0);
+      return;
+    }
+    await this.moveTo(this.currentIndex - 1);
+  }
+
+  /**
+   * 移动到目标下标：统一处理随机与边界，避免各处重复实现
+   */
+  private async moveTo(rawIndex: number): Promise<void> {
+    const total: number = this.trackList.length;
+    if (total === 0) {
       return;
     }
     if (this.playMode === PlayMode.SHUFFLE) {
-      this.currentIndex = Math.floor(Math.random() * this.trackList.length);
-    } else if (this.playMode === PlayMode.SINGLE) {
-      await this.seekTo(0);
-      await this.play();
-      return;
-    } else {
-      if (this.currentIndex > 0) {
-        this.currentIndex--;
+      if (total === 1) {
+        this.currentIndex = 0;
       } else {
-        this.currentIndex = this.trackList.length - 1;
+        let randomIndex: number = this.currentIndex;
+        while (randomIndex === this.currentIndex) {
+          randomIndex = Math.floor(Math.random() * total);
+        }
+        this.currentIndex = randomIndex;
       }
+    } else if (this.playMode === PlayMode.LOOP) {
+      this.currentIndex = (rawIndex % total + total) % total;
+    } else {
+      // 顺序 / 单曲：边界处回环，避免播到末尾直接停止
+      this.currentIndex = (rawIndex % total + total) % total;
     }
     await this.play();
   }
 
-  async seekTo(progress: number): Promise<void> {
-    if (this.avPlayer !== null && this.prepared) {
-      try {
-        this.avPlayer.seek(progress);
-        this.currentTime = progress;
-        this.notifyProgress(this.currentTime, this.duration);
-        // 手动跳转后重新允许播放结束检测
-        this.playEndHandled = false;
-        // 同步到通知栏/播控中心，保证拖动后进度不回弹
-        this.mediaSession.updateState(this.playerState, this.currentTime);
-      } catch (error) {
-        console.error('设置播放进度失败:', JSON.stringify(error));
-      }
+  async seekTo(positionMs: number): Promise<void> {
+    if (this.avPlayer === null || !this.prepared) {
+      return;
+    }
+    try {
+      const target: number = this.clamp(positionMs, 0, Math.max(0, this.duration));
+      this.avPlayer.seek(target, media.SeekMode.SEEK_CLOSEST);
+      this.currentTime = target;
+      this.playEndHandled = false;
+      this.playEndScheduled = false;
+      this.notifyProgress(this.currentTime, this.duration);
+      this.mediaSession.updateState(this.playerState, this.currentTime);
+    } catch (error) {
+      console.error('跳转进度失败: ' + JSON.stringify(error));
     }
   }
+
+  // ========== 音量 / 音质 / 循环模式 ==========
 
   setVolume(volume: number): void {
-    const clamped = Math.max(0, Math.min(100, volume));
-    this.volume = clamped;
+    this.volume = this.clamp(volume, 0, 100);
+    this.applyVolume();
+    StorageUtil.putNumber('audio_volume', this.volume);
+  }
+
+  private applyVolume(): void {
     if (this.avPlayer !== null && this.prepared) {
-      this.avPlayer.setVolume(clamped / 100);
+      try {
+        this.avPlayer.setVolume(this.volume / 100);
+      } catch (error) {
+        console.error('设置音量失败: ' + JSON.stringify(error));
+      }
     }
-    StorageUtil.putNumber('audio_volume', clamped);
   }
 
   getVolume(): number {
@@ -485,9 +396,11 @@ export class AudioManager {
   }
 
   setPlayMode(mode: PlayMode): void {
+    if (this.playMode === mode) {
+      return;
+    }
     this.playMode = mode;
     StorageUtil.putNumber('audio_play_mode', mode);
-    // 循环模式必须实时同步到通知栏（否则通知栏图标不更新、点击无效果）
     this.mediaSession.updateLoopMode(mode);
     this.notifyPlayMode(mode);
   }
@@ -496,9 +409,7 @@ export class AudioManager {
     return this.playMode;
   }
 
-  /**
-   * 计算循环模式的下一个模式（与播放页/通知栏共用同一顺序）
-   */
+  /** 循环模式切换顺序：顺序 -> 随机 -> 列表循环 -> 单曲循环 */
   static nextMode(mode: PlayMode): PlayMode {
     switch (mode) {
       case PlayMode.ORDER:
@@ -513,22 +424,27 @@ export class AudioManager {
     }
   }
 
-  // ========== 状态读取 ==========
+  static getModeLabel(mode: PlayMode): string {
+    switch (mode) {
+      case PlayMode.SHUFFLE:
+        return '随机播放';
+      case PlayMode.LOOP:
+        return '列表循环';
+      case PlayMode.SINGLE:
+        return '单曲循环';
+      case PlayMode.ORDER:
+      default:
+        return '顺序播放';
+    }
+  }
+
+  // ========== 状态查询 ==========
+
   getCurrentTrack(): TrackModel | null {
     if (this.currentIndex < 0 || this.currentIndex >= this.trackList.length) {
       return null;
     }
     return this.trackList[this.currentIndex];
-  }
-
-  getCurrentIndex(): number {
-    return this.currentIndex;
-  }
-
-  setCurrentIndex(index: number): void {
-    if (index >= 0 && index < this.trackList.length) {
-      this.currentIndex = index;
-    }
   }
 
   getPlayerState(): PlayerState {
@@ -548,6 +464,7 @@ export class AudioManager {
   }
 
   // ========== 事件订阅 ==========
+
   onPlay(listener: PlayStatusListener): void {
     this.playListeners.push(listener);
   }
@@ -588,6 +505,14 @@ export class AudioManager {
     this.removeListener(this.playModeListeners, listener);
   }
 
+  onTrackList(listener: TrackListListener): void {
+    this.trackListListeners.push(listener);
+  }
+
+  offTrackList(listener: TrackListListener): void {
+    this.removeListener(this.trackListListeners, listener);
+  }
+
   private removeListener<T>(listeners: T[], listener: T): void {
     const index = listeners.indexOf(listener);
     if (index > -1) {
@@ -595,153 +520,329 @@ export class AudioManager {
     }
   }
 
-  // ========== 内部逻辑 ==========
-  private async resolveTrackUrl(track: TrackModel): Promise<void> {
-    if (track.url && track.url.length > 0) {
-      return;
-    }
-    try {
-      const result = await ApiService.getSongUrl(track.id, this.quality);
-      const data = result.data;
-      if (data && data.length > 0) {
-        const url = data[0].url;
-        if (url) {
-          track.url = url;
-          this.updateTrackInList(track);
-        }
-      }
-    } catch (error) {
-      console.error('获取播放地址失败:', JSON.stringify(error));
-    }
-  }
+  // ========== 内部实现 ==========
 
-  /**
-   * 通知栏播放命令：直接驱动播放器并同步状态（不依赖内部状态机判断）
-   */
-  private async playFromSession(): Promise<void> {
-    try {
-      if (this.avPlayer !== null && (this.avPlayer.state === 'paused' || this.avPlayer.state === 'prepared' ||
-        this.avPlayer.state === 'completed')) {
-        await this.avPlayer.play();
-      } else {
-        await this.play();
-      }
-      this.playerState = PlayerState.PLAYING;
-      this.notifyPlay(true);
-      this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
-    } catch (error) {
-      console.error('通知栏播放失败:', JSON.stringify(error));
-    }
-  }
-
-  /**
-   * 通知栏暂停命令：直接驱动播放器并同步状态
-   */
-  private async pauseFromSession(): Promise<void> {
-    try {
-      if (this.avPlayer !== null && this.avPlayer.state === 'playing') {
-        await this.avPlayer.pause();
-      }
-      this.playerState = PlayerState.PAUSED;
-      this.notifyPlay(false);
-      this.mediaSession.updateState(PlayerState.PAUSED, this.currentTime);
-    } catch (error) {
-      console.error('通知栏暂停失败:', JSON.stringify(error));
-    }
-  }
-
-  /**
-   * 通知栏收藏命令：切换当前歌曲喜欢状态
-   */
-  private async toggleFavoriteFromSession(): Promise<void> {
-    const track = this.getCurrentTrack();
-    if (!track) {
-      return;
-    }
-    const songId = Number(track.id);
-    try {
-      if (track.likeStatus === 1) {
-        const result = await ApiService.cancelCollectSong(songId);
-        if (result.code === 0) {
-          this.setLikeStatus(songId, 0);
-        }
-      } else {
-        const result = await ApiService.collectSong(songId);
-        if (result.code === 0) {
-          this.setLikeStatus(songId, 1);
-        }
-      }
-    } catch (error) {
-      console.error('通知栏收藏失败:', JSON.stringify(error));
-    }
-  }
-
-  private handlePlayEnd(): void {
-    if (this.playEndHandled) {
-      return;
-    }
-    this.playEndHandled = true;
-    console.info('handlePlayEnd 执行，当前播放模式: ' + this.playMode.toString());
-    // 释放已完成的播放器，确保下一首以全新状态加载（参照 music-client ended → nextTrack）
+  private async ensurePlayer(): Promise<void> {
     if (this.avPlayer !== null) {
-      try {
-        this.avPlayer.release();
-      } catch (error) {
-        console.warn('释放已完成播放器失败:', JSON.stringify(error));
-      }
-      this.avPlayer = null;
-      this.prepared = false;
-      this.pendingUrl = '';
+      return;
     }
-    if (this.playMode === PlayMode.SINGLE) {
-      this.seekTo(0);
-      this.play();
-    } else {
+    try {
+      this.avPlayer = await this.createPlayer();
+    } catch (error) {
+      this.avPlayer = null;
+      console.error('初始化播放器失败: ' + JSON.stringify(error));
+    }
+  }
+
+  private async createPlayer(): Promise<media.AVPlayer> {
+    let player: media.AVPlayer;
+    try {
+      player = await media.createAVPlayer();
+    } catch (error) {
+      console.error('创建 AVPlayer 失败: ' + JSON.stringify(error));
+      throw error as Error;
+    }
+    this.setupEvents(player);
+    this.bindMediaSessionCommands();
+    return player;
+  }
+
+  private bindMediaSessionCommands(): void {
+    this.mediaSession.onPlayCommand = () => {
+      this.playFromSession();
+    };
+    this.mediaSession.onPauseCommand = () => {
+      this.pauseFromSession();
+    };
+    this.mediaSession.onNextCommand = () => {
       this.next();
+    };
+    this.mediaSession.onPreviousCommand = () => {
+      this.previous();
+    };
+    this.mediaSession.onSeekCommand = (positionMs: number) => {
+      this.seekTo(positionMs);
+    };
+    this.mediaSession.onLoopModeCommand = (mode: avSession.LoopMode, isTarget: boolean) => {
+      const current: PlayMode = MediaSessionManager.mapToPlayMode(mode);
+      this.setPlayMode(isTarget ? current : AudioManager.nextMode(current));
+    };
+    this.mediaSession.onToggleFavoriteCommand = () => {
+      this.toggleFavoriteFromSession();
+    };
+    this.mediaSession.onStopCommand = () => {
+      this.stop();
+    };
+    // 播控中心点选播放列表中的某一项
+    this.mediaSession.onSkipToQueueItemCommand = (index: number) => {
+      if (index >= 0 && index < this.trackList.length) {
+        this.play(index);
+      }
+    };
+  }
+
+  private setupEvents(player: media.AVPlayer): void {
+    player.on('stateChange', (state: media.AVPlayerState) => {
+      if (state === 'playing') {
+        this.playerState = PlayerState.PLAYING;
+        this.notifyPlay(true);
+        this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
+      } else if (state === 'paused') {
+        this.playerState = PlayerState.PAUSED;
+        this.notifyPlay(false);
+        this.mediaSession.updateState(PlayerState.PAUSED, this.currentTime);
+      } else if (state === 'completed') {
+        this.playerState = PlayerState.COMPLETED;
+        this.notifyPlay(false);
+        this.mediaSession.updateState(PlayerState.COMPLETED, this.duration);
+        this.schedulePlayEnd();
+      } else if (state === 'stopped') {
+        this.playerState = PlayerState.STOPPED;
+        this.notifyPlay(false);
+      } else if (state === 'error') {
+        this.playerState = PlayerState.ERROR;
+        this.notifyPlay(false);
+      }
+      this.notifyState(this.playerState);
+    });
+
+    player.on('timeUpdate', (time: number) => {
+      this.currentTime = time;
+      this.notifyProgress(this.currentTime, this.duration);
+      const now: number = Date.now();
+      if (now - this.lastSessionUpdateTime > 1000) {
+        this.lastSessionUpdateTime = now;
+        this.mediaSession.updateState(this.playerState, this.currentTime);
+      }
+      this.checkPlayEnd();
+    });
+
+    player.on('durationUpdate', (duration: number) => {
+      this.duration = duration;
+      this.notifyProgress(this.currentTime, this.duration);
+    });
+
+    player.on('error', (error: BusinessError) => {
+      console.error('播放错误: ' + JSON.stringify(error));
+      this.playerState = PlayerState.ERROR;
+      this.notifyPlay(false);
+      this.notifyState(this.playerState);
+    });
+  }
+
+  /**
+   * 切换音源：reset -> setMediaSource -> prepare
+   * （idle 状态不能 reset；不处于 idle 时必须 reset 才能重新设置媒体源）
+   */
+  private async switchTrack(url: string): Promise<void> {
+    if (this.avPlayer === null) {
+      this.avPlayer = await this.createPlayer();
+    }
+    const player: media.AVPlayer = this.avPlayer;
+    try {
+      if (player.state !== 'idle') {
+        await player.reset();
+      }
+      this.prepared = false;
+      this.currentTime = 0;
+      this.duration = 0;
+      await player.setMediaSource(media.createMediaSourceWithUrl(url));
+      if (!await this.waitForState(player, 'initialized', 5000)) {
+        throw new Error('音频源初始化超时');
+      }
+      await player.prepare();
+      if (!await this.waitForState(player, 'prepared', 8000)) {
+        throw new Error('音频准备超时');
+      }
+      this.prepared = true;
+      // 切换音源会重置音量，需要重新下发
+      this.applyVolume();
+    } catch (error) {
+      throw error as Error;
+    }
+  }
+
+  private waitForState(player: media.AVPlayer, target: media.AVPlayerState, timeoutMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve: (value: boolean) => void) => {
+      if (player.state === target) {
+        resolve(true);
+        return;
+      }
+      let settled: boolean = false;
+      const handler = (state: media.AVPlayerState) => {
+        if (state === target && !settled) {
+          settled = true;
+          player.off('stateChange', handler);
+          clearTimeout(timer);
+          resolve(true);
+        }
+      };
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          player.off('stateChange', handler);
+          resolve(false);
+        }
+      }, timeoutMs);
+      player.on('stateChange', handler);
+    });
+  }
+
+  private async releasePlayer(): Promise<void> {
+    if (this.avPlayer === null) {
+      return;
+    }
+    const player: media.AVPlayer = this.avPlayer;
+    this.avPlayer = null;
+    try {
+      player.off('stateChange');
+      player.off('timeUpdate');
+      player.off('durationUpdate');
+      player.off('error');
+      await player.release();
+    } catch (error) {
+      console.error('释放播放器失败: ' + JSON.stringify(error));
     }
   }
 
   /**
-   * 排定自动切歌：延迟 80ms 执行，避免与 stateChange(completed) 事件派发竞争；
-   * completed 事件与 timeUpdate 兜底检测共用此入口，保证只切一次
+   * 播放结束时决定下一首：
+   * 单曲循环重播本曲，其余情况按列表顺序前进。
+   * 整个流程只在这里发生一次。
    */
   private schedulePlayEnd(): void {
     if (this.playEndHandled || this.playEndScheduled) {
       return;
     }
     this.playEndScheduled = true;
-    console.info('检测到播放结束，自动切歌');
-    setTimeout(() => {
+    const token: number = this.playToken;
+    setTimeout(async () => {
       this.playEndScheduled = false;
-      this.handlePlayEnd();
-    }, 80);
+      if (this.playEndHandled) {
+        return;
+      }
+      // 期间用户已手动切歌，则这次「播完」回调作废
+      if (token !== this.playToken) {
+        return;
+      }
+      this.playEndHandled = true;
+      if (this.playMode === PlayMode.SINGLE) {
+        await this.seekTo(0);
+        await this.restartCurrent();
+      } else {
+        await this.next();
+      }
+    }, 120);
+  }
+
+  private async restartCurrent(): Promise<void> {
+    try {
+      if (this.avPlayer !== null && this.prepared) {
+        await this.avPlayer.play();
+        this.playerState = PlayerState.PLAYING;
+        this.playEndHandled = false;
+        this.notifyPlay(true);
+      } else {
+        await this.play();
+      }
+    } catch (error) {
+      console.error('单曲循环重播失败: ' + JSON.stringify(error));
+      await this.play();
+    }
   }
 
   /**
-   * 播放结束检测（timeUpdate 每 100ms 触发一次，播完自动切歌的可靠兜底）：
-   * 1. player.state 已进入 completed（事件未派发时也能读到原生状态）；
-   * 2. 播放进度已到达时长末尾（timeUpdate 最后一次上报通常距结尾不足 200ms）。
+   * 兜底检测：部分设备/流地址不派发 completed 事件，
+   * 通过 timeUpdate 判断是否已到结尾。
    */
   private checkPlayEnd(): void {
     if (this.playEndHandled || this.playEndScheduled || this.avPlayer === null) {
       return;
     }
-    if (this.playerState !== PlayerState.PLAYING && this.playerState !== PlayerState.COMPLETED) {
+    if (this.playerState !== PlayerState.PLAYING) {
       return;
     }
-    let nativeState: media.AVPlayerState = 'idle';
-    try {
-      nativeState = this.avPlayer.state;
-    } catch (error) {
-      return;
-    }
-    // timeUpdate/duration 单位均为毫秒，距结尾 200ms 内视为播放结束
-    const nearEnd: boolean = this.duration > 0 && this.currentTime >= this.duration - 200;
-    if (nativeState === 'completed' || nearEnd) {
-      console.info('检测到播放结束（state=' + nativeState + ', time=' + this.currentTime +
-        '/' + this.duration + '）');
+    if (this.duration > 0 && this.currentTime >= this.duration - 250) {
       this.schedulePlayEnd();
     }
+  }
+
+  /**
+   * 确保曲目有可播放地址。
+   *
+   * SongVO 已直接返回完整 audioUrl，正常情况无需额外请求；
+   * 仅当地址缺失时提示错误，避免调用不存在的接口。
+   */
+  private async resolveTrackUrl(track: TrackModel): Promise<void> {
+    if (track.url && track.url.length > 0) {
+      return;
+    }
+    console.warn('曲目缺少播放地址: ' + track.id);
+  }
+
+  private async playFromSession(): Promise<void> {
+    try {
+      if (this.avPlayer !== null && (this.avPlayer.state === 'paused' ||
+        this.avPlayer.state === 'prepared' || this.avPlayer.state === 'completed')) {
+        await this.avPlayer.play();
+        this.playerState = PlayerState.PLAYING;
+        this.notifyPlay(true);
+        this.mediaSession.updateState(PlayerState.PLAYING, this.currentTime);
+      } else {
+        await this.play();
+      }
+    } catch (error) {
+      console.error('通知栏播放失败: ' + JSON.stringify(error));
+    }
+  }
+
+  private async pauseFromSession(): Promise<void> {
+    await this.pause();
+  }
+
+  private async toggleFavoriteFromSession(): Promise<void> {
+    const track = this.getCurrentTrack();
+    if (track === null) {
+      return;
+    }
+    const songId: number = Number(track.id);
+    const nextStatus: number = track.likeStatus === 1 ? 0 : 1;
+    try {
+      const result = nextStatus === 1
+        ? await ApiService.collectSong(songId)
+        : await ApiService.cancelCollectSong(songId);
+      if (result.code === 0) {
+        this.setLikeStatus(songId, nextStatus);
+      }
+    } catch (error) {
+      console.error('通知栏收藏失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 应用退出时释放底层资源。
+   * 不释放 AVPlayer 与 AVSession 会导致后台仍持有音频焦点与媒体会话。
+   */
+  async release(): Promise<void> {
+    this.playToken++;
+    try {
+      if (this.avPlayer !== null) {
+        await this.releasePlayer();
+      }
+      await this.mediaSession.release();
+      this.playerState = PlayerState.STOPPED;
+      this.prepared = false;
+      this.notifyPlay(false);
+    } catch (error) {
+      console.error('释放播放资源失败: ' + JSON.stringify(error));
+    }
+  }
+
+  private failWith(message: string): void {
+    this.playerState = PlayerState.ERROR;
+    this.notifyPlay(false);
+    this.notifyState(this.playerState);
+    console.error(message);
   }
 
   private persistTrackList(): void {
@@ -749,33 +850,36 @@ export class AudioManager {
     StorageUtil.putNumber('audio_current_index', this.currentIndex);
   }
 
+  private clamp(value: number, min: number, max: number): number {
+    if (isNaN(value)) {
+      return min;
+    }
+    return Math.max(min, Math.min(max, value));
+  }
+
+  // ========== 事件广播 ==========
+
   private notifyPlay(isPlaying: boolean): void {
-    this.playListeners.forEach((listener: PlayStatusListener) => {
-      listener(isPlaying);
-    });
+    this.playListeners.forEach((listener: PlayStatusListener) => listener(isPlaying));
   }
 
   private notifyProgress(currentTime: number, duration: number): void {
-    this.progressListeners.forEach((listener: ProgressListener) => {
-      listener(currentTime, duration);
-    });
+    this.progressListeners.forEach((listener: ProgressListener) => listener(currentTime, duration));
   }
 
   private notifyTrack(track: TrackModel, index: number): void {
-    this.trackListeners.forEach((listener: TrackChangeListener) => {
-      listener(track, index);
-    });
+    this.trackListeners.forEach((listener: TrackChangeListener) => listener(track, index));
   }
 
   private notifyState(state: PlayerState): void {
-    this.stateListeners.forEach((listener: StateListener) => {
-      listener(state);
-    });
+    this.stateListeners.forEach((listener: StateListener) => listener(state));
   }
 
   private notifyPlayMode(mode: PlayMode): void {
-    this.playModeListeners.forEach((listener: PlayModeListener) => {
-      listener(mode);
-    });
+    this.playModeListeners.forEach((listener: PlayModeListener) => listener(mode));
+  }
+
+  private notifyTrackList(): void {
+    this.trackListListeners.forEach((listener: TrackListListener) => listener(this.trackList, this.currentIndex));
   }
 }

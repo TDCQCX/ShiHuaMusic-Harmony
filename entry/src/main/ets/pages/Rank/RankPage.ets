@@ -1,163 +1,141 @@
 /**
- * 榜单页（热门榜单 / 新歌榜单）：序号 + 歌曲列表
+ * 榜单：热门榜单 / 新歌榜单
  */
+import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
+import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { ThemeUtil } from '../../utils/ThemeUtil';
+import { TrackMapper } from '../../utils/TrackMapper';
 import { NavParams, Song, TrackModel } from '../../types/common';
+import { SongRow } from '../../components/SongRow';
+import { NavBar } from '../../components/common/NavBar';
+import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 
 @Entry
 @Component
 struct RankPage {
+  /**
+   * 订阅全局主题版本：系统深浅色变化或用户切换主题时，
+   * 页面颜色 token 需要重新计算并重建 UI。
+   */
+  @StorageLink('themeVersion') themeVersion: number = 0;
   @State rankType: string = 'hot';
-  @State title: string = '热门榜单';
   @State songs: Song[] = [];
   @State isLoading: boolean = true;
+  @State currentTrackId: string = '';
 
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
 
+  private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
+    this.currentTrackId = track.id;
+  };
+
   aboutToAppear(): void {
     const params = NavUtil.getParams() as NavParams;
-    if (params && params.rankType) {
-      this.rankType = params.rankType;
+    if (params !== null && params !== undefined && SafeUtil.hasText(params.rankType)) {
+      this.rankType = SafeUtil.text(params.rankType);
     }
-    this.title = this.rankType === 'new' ? '新歌榜单' : '热门榜单';
-    this.loadRank();
+    this.audioManager.onTrackChange(this.trackListener);
+    const current: TrackModel | null = this.audioManager.getCurrentTrack();
+    if (current !== null) {
+      this.currentTrackId = current.id;
+    }
+    this.load();
   }
 
-  private async loadRank(): Promise<void> {
+  aboutToDisappear(): void {
+    this.audioManager.offTrackChange(this.trackListener);
+  }
+
+  private async load(): Promise<void> {
+    this.isLoading = true;
     try {
       if (this.rankType === 'new') {
-        const result = await ApiService.getAllSongs({ pageNum: 1, pageSize: 20, songName: undefined, artistName: undefined, album: undefined });
-        if (result.code === 0 && result.data && result.data.items) {
+        const result = await ApiService.getAllSongs({
+          pageNum: 1, pageSize: 30, songName: undefined, artistName: undefined, album: undefined
+        });
+        if (result.code === 0 && result.data) {
           this.songs = result.data.items;
         }
       } else {
         const result = await ApiService.getRecommendedSongs();
         if (result.code === 0 && result.data) {
-          this.songs = result.data.slice(0, 20);
+          this.songs = result.data;
         }
       }
     } catch (error) {
-      console.error('加载榜单失败:', error);
+      console.error('加载榜单失败: ' + JSON.stringify(error));
     } finally {
       this.isLoading = false;
     }
   }
 
-  private toTrackModel(song: Song): TrackModel {
-    const track: TrackModel = {
-      id: song.songId.toString(),
-      title: song.songName,
-      artist: song.artistName,
-      album: song.album,
-      cover: song.coverUrl,
-      url: song.audioUrl,
-      duration: Number(song.duration) * 1000,
-      likeStatus: song.likeStatus
-    };
-    return track;
-  }
-
-  private playSong(song: Song, index: number): void {
-    const tracks: TrackModel[] = [];
-    this.songs.forEach((item: Song) => {
-      tracks.push(this.toTrackModel(item));
-    });
+  private play(song: Song, index: number): void {
+    const tracks: TrackModel[] = TrackMapper.fromSongs(this.songs);
     this.audioManager.setTrackList(tracks, index);
     this.audioManager.play(index);
-    this.globalData.addRecentPlay(tracks[index]);
+    if (index >= 0 && index < tracks.length) {
+      this.globalData.addRecentPlay(tracks[index]);
+    }
   }
 
+
   pageTransition() {
-    PageTransitionEnter({ duration: 260, curve: Curve.EaseOut })
+    PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
-      .translate({ y: 24 })
-    PageTransitionExit({ duration: 200, curve: Curve.EaseIn })
+      .translate({ y: 20 })
+    PageTransitionExit({ duration: Motion.FAST, curve: Curve.EaseIn })
       .opacity(0)
   }
 
   build() {
-    Column() {
-      Row() {
-        Image($r('app.media.back'))
-          .width(24)
-          .height(24)
-          .onClick(() => NavUtil.back())
-        Blank()
-        Text(this.title)
-          .fontSize(ThemeUtil.getFontSize('lg'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-        Blank()
-        Text('')
-          .width(24)
-      }
-      .width('100%')
-      .height(56)
-      .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-      .backgroundColor(ThemeUtil.getColor('surface'))
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 隐藏节点：建立对主题版本的依赖，使深浅色切换能驱动整页重建
+      Text(this.themeVersion.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
+      Column() {
+      NavBar({ title: this.rankType === 'new' ? '新歌榜单' : '热门榜单' })
 
       if (this.isLoading) {
-        LoadingView()
+        LoadingView({ message: '加载中' })
           .layoutWeight(1)
       } else if (this.songs.length === 0) {
-        EmptyView({ message: '暂无数据' })
+        EmptyView({ message: '暂无榜单数据' })
           .layoutWeight(1)
       } else {
         List() {
           ForEach(this.songs, (song: Song, index: number) => {
             ListItem() {
-              Row() {
-                Text((index + 1).toString())
-                  .fontSize(ThemeUtil.getFontSize('md'))
-                  .fontColor(index < 3 ? '#E53935' : ThemeUtil.getColor('textHint'))
-                  .fontWeight(FontWeight.Bold)
-                  .width(36)
-                  .textAlign(TextAlign.Center)
-                Image(song.coverUrl ? song.coverUrl : $r('app.media.default_cover'))
-                  .width(44)
-                  .height(44)
-                  .borderRadius(ThemeUtil.getBorderRadius('sm'))
-                  .objectFit(ImageFit.Cover)
-                  .margin({ right: ThemeUtil.getSpacing('md') })
-                Column() {
-                  Text(song.songName)
-                    .fontSize(ThemeUtil.getFontSize('md'))
-                    .fontColor(ThemeUtil.getColor('textPrimary'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(song.artistName)
-                    .fontSize(ThemeUtil.getFontSize('xs'))
-                    .fontColor(ThemeUtil.getColor('textHint'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .margin({ top: 2 })
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-                SymbolGlyph($r('sys.symbol.play_fill'))
-                  .fontSize(22)
-                  .fontColor([ThemeUtil.getColor('primary')])
-                  .onClick(() => this.playSong(song, index))
-              }
-              .width('100%')
-              .height(64)
-              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
-              .onClick(() => this.playSong(song, index))
+              SongRow({
+                song: song,
+                index: index,
+                showCover: false,
+                showLike: false,
+                active: this.currentTrackId === song.songId.toString(),
+                onPlay: (item: Song, itemIndex: number) => this.play(item, itemIndex)
+              })
             }
-            .margin({ bottom: 1 })
           }, (song: Song) => song.songId.toString())
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
-        .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
       }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('background'))
+
+      BottomPlayer()
+        .width('92%')
+        .margin({ bottom: ThemeUtil.getSpacing('sm') })
     }
     .width('100%')
     .height('100%')

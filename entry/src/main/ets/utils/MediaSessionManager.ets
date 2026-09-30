@@ -1,9 +1,20 @@
 /**
- * 媒体会话管理（avSession）：通知栏/锁屏媒体控制、后台播放
+ * 媒体会话管理（avSession）
+ *
+ * 负责通知栏 / 锁屏 / 播控中心的媒体控制：
+ * - 播放 / 暂停 / 上一首 / 下一首 / 进度跳转 / 循环模式 / 收藏
+ * - 播放队列同步（播控中心可展示并选择列表中的曲目）
+ * - 点击通知卡片唤起应用（setLaunchAbility）
  */
 import { avSession } from '@kit.AVSessionKit';
+import { Want, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { AppContext } from './AppContext';
+import { SafeUtil } from './SafeUtil';
 import { PlayMode, PlayerState, TrackModel } from '../types/common';
+
+/** 与 AppScope/app.json5 保持一致，用于通知栏点击唤起 */
+const BUNDLE_NAME: string = 'com.tdcqcx.ShiHuaMusic';
+const ABILITY_NAME: string = 'EntryAbility';
 
 export class MediaSessionManager {
   private static instance: MediaSessionManager | null = null;
@@ -12,15 +23,22 @@ export class MediaSessionManager {
   private currentState: PlayerState = PlayerState.STOPPED;
   private currentMode: PlayMode = PlayMode.ORDER;
   private lastPositionMs: number = 0;
+  /** 播放队列缓存：用于同步到播控中心并计算 activeItemId */
+  private queue: TrackModel[] = [];
+  private currentIndex: number = -1;
+  private launchAbilityReady: boolean = false;
 
   // 命令回调（由 AudioManager 注册）
   onPlayCommand: (() => void) | null = null;
   onPauseCommand: (() => void) | null = null;
   onNextCommand: (() => void) | null = null;
   onPreviousCommand: (() => void) | null = null;
+  onStopCommand: (() => void) | null = null;
   onSeekCommand: ((positionMs: number) => void) | null = null;
   onLoopModeCommand: ((mode: avSession.LoopMode, isTarget: boolean) => void) | null = null;
   onToggleFavoriteCommand: (() => void) | null = null;
+  /** 播控中心点选列表项 */
+  onSkipToQueueItemCommand: ((index: number) => void) | null = null;
 
   private constructor() {
   }
@@ -56,6 +74,11 @@ export class MediaSessionManager {
           this.onPauseCommand();
         }
       });
+      session.on('stop', () => {
+        if (this.onStopCommand) {
+          this.onStopCommand();
+        }
+      });
       session.on('playNext', () => {
         if (this.onNextCommand) {
           this.onNextCommand();
@@ -66,21 +89,18 @@ export class MediaSessionManager {
           this.onPreviousCommand();
         }
       });
-      // 通知栏/播控中心拖动进度条：回调目标位置（毫秒），由应用执行 seek 并回写
+      // 通知栏/播控中心拖动进度条
       session.on('seek', (time: number) => {
-        console.info('通知栏拖动进度命令 seek: ' + time);
         if (this.onSeekCommand) {
           this.onSeekCommand(time);
         }
       });
       session.on('setLoopMode', (mode: avSession.LoopMode) => {
-        console.info('通知栏循环命令 setLoopMode: ' + mode);
         if (this.onLoopModeCommand) {
           this.onLoopModeCommand(mode, false);
         }
       });
       session.on('setTargetLoopMode', (mode: avSession.LoopMode) => {
-        console.info('通知栏循环命令 setTargetLoopMode: ' + mode);
         if (this.onLoopModeCommand) {
           this.onLoopModeCommand(mode, true);
         }
@@ -90,12 +110,100 @@ export class MediaSessionManager {
           this.onToggleFavoriteCommand();
         }
       });
+      // 播控中心选择播放队列中的某一项
+      session.on('skipToQueueItem', (itemId: number) => {
+        if (this.onSkipToQueueItemCommand) {
+          this.onSkipToQueueItemCommand(itemId);
+        }
+      });
       session.on('commonCommand', (command: string, args: Record<string, Object>) => {
-        console.info('通知栏通用命令: ' + command + ' ' + JSON.stringify(args));
+        console.info('媒体会话通用命令: ' + command + ' ' + JSON.stringify(args));
       });
       await session.activate();
+      // 让点击通知卡片能回到应用
+      await this.applyLaunchAbility();
+      // 若会话创建晚于首次播放，补推一次队列
+      if (this.queue.length > 0) {
+        await this.pushQueue();
+      }
     } catch (error) {
-      console.error('创建媒体会话失败:', JSON.stringify(error));
+      console.error('创建媒体会话失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 设置点击通知栏卡片时唤起的 Ability。
+   * 仅在会话对象就绪时设置一次。
+   */
+  private async applyLaunchAbility(): Promise<void> {
+    if (this.session === null || this.launchAbilityReady) {
+      return;
+    }
+    try {
+      const want: Want = {
+        bundleName: BUNDLE_NAME,
+        abilityName: ABILITY_NAME
+      };
+      const info: wantAgent.WantAgentInfo = {
+        wants: [want],
+        operationType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      const agent: WantAgent = await wantAgent.getWantAgent(info);
+      await this.session.setLaunchAbility(agent);
+      this.launchAbilityReady = true;
+    } catch (error) {
+      console.error('设置会话唤起能力失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 同步播放队列到播控中心
+   */
+  async setQueue(tracks: TrackModel[], currentIndex: number): Promise<void> {
+    this.queue = tracks.slice();
+    this.currentIndex = currentIndex;
+    if (this.session === null) {
+      return;
+    }
+    await this.pushQueue();
+  }
+
+  /**
+   * 仅更新当前曲目下标（用于 activeItemId 高亮）
+   */
+  updateCurrentIndex(index: number): void {
+    this.currentIndex = index;
+  }
+
+  private async pushQueue(): Promise<void> {
+    if (this.session === null) {
+      return;
+    }
+    try {
+      const items: avSession.AVQueueItem[] = [];
+      for (let i = 0; i < this.queue.length; i++) {
+        const track = this.queue[i];
+        const description: avSession.AVMediaDescription = {
+          assetId: track.id,
+          title: track.title,
+          artist: track.artist,
+          albumTitle: track.album,
+          // 时长字段在会话中为毫秒
+          duration: track.duration,
+          mediaImage: SafeUtil.hasText(track.cover) ? track.cover : undefined
+        };
+        const item: avSession.AVQueueItem = {
+          itemId: i,
+          description: description
+        };
+        items.push(item);
+      }
+      await this.session.setAVQueueItems(items);
+      await this.session.setAVQueueTitle('诗华音乐 · 播放列表');
+    } catch (error) {
+      console.error('同步播放队列失败: ' + JSON.stringify(error));
     }
   }
 
@@ -117,12 +225,12 @@ export class MediaSessionManager {
         artist: track.artist,
         album: track.album,
         duration: track.duration,
-        mediaImage: track.cover && track.cover.length > 0 ? track.cover : undefined
+        mediaImage: SafeUtil.hasText(track.cover) ? track.cover : undefined
       };
       await this.session.setAVMetadata(metadata);
       await this.updatePlaybackState();
     } catch (error) {
-      console.error('更新媒体会话失败:', JSON.stringify(error));
+      console.error('更新媒体会话失败: ' + JSON.stringify(error));
     }
   }
 
@@ -139,6 +247,7 @@ export class MediaSessionManager {
       const playbackState: avSession.AVPlaybackState = {
         state: MediaSessionManager.mapState(state),
         isFavorite: this.currentTrack !== null && this.currentTrack.likeStatus === 1,
+        activeItemId: this.currentIndex,
         position: {
           elapsedTime: positionMs,
           updateTime: Date.now()
@@ -147,7 +256,7 @@ export class MediaSessionManager {
       };
       await this.session.setAVPlaybackState(playbackState);
     } catch (error) {
-      console.error('更新播放状态失败:', JSON.stringify(error));
+      console.error('更新播放状态失败: ' + JSON.stringify(error));
     }
   }
 
@@ -156,9 +265,10 @@ export class MediaSessionManager {
       try {
         await this.session.destroy();
       } catch (error) {
-        console.error('释放媒体会话失败:', JSON.stringify(error));
+        console.error('释放媒体会话失败: ' + JSON.stringify(error));
       }
       this.session = null;
+      this.launchAbilityReady = false;
     }
   }
 
@@ -170,11 +280,12 @@ export class MediaSessionManager {
       const playbackState: avSession.AVPlaybackState = {
         state: MediaSessionManager.mapState(this.currentState),
         isFavorite: this.currentTrack !== null && this.currentTrack.likeStatus === 1,
+        activeItemId: this.currentIndex,
         loopMode: MediaSessionManager.mapLoopMode(this.currentMode)
       };
       await this.session.setAVPlaybackState(playbackState);
     } catch (error) {
-      console.error('更新播放状态失败:', JSON.stringify(error));
+      console.error('更新播放状态失败: ' + JSON.stringify(error));
     }
   }
 
@@ -210,8 +321,8 @@ export class MediaSessionManager {
   }
 
   /**
-   * 同步循环模式到通知栏：必须先更新 currentMode，再推送播放状态，
-   * 否则通知栏循环图标会一直停留在旧模式（当前模式未同步的缺陷）
+   * 同步循环模式到通知栏。
+   * 必须先更新 currentMode 再推送状态，否则通知栏图标停留在旧模式。
    */
   async updateLoopMode(mode: PlayMode): Promise<void> {
     this.currentMode = mode;
@@ -222,6 +333,7 @@ export class MediaSessionManager {
       const playbackState: avSession.AVPlaybackState = {
         state: MediaSessionManager.mapState(this.currentState),
         isFavorite: this.currentTrack !== null && this.currentTrack.likeStatus === 1,
+        activeItemId: this.currentIndex,
         position: {
           elapsedTime: this.lastPositionMs,
           updateTime: Date.now()
@@ -230,7 +342,7 @@ export class MediaSessionManager {
       };
       await this.session.setAVPlaybackState(playbackState);
     } catch (error) {
-      console.error('更新循环模式失败:', JSON.stringify(error));
+      console.error('更新循环模式失败: ' + JSON.stringify(error));
     }
   }
 
