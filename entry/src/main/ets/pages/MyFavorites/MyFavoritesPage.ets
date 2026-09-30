@@ -7,7 +7,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { Song, SongQuery, TrackModel } from '../../types/common';
+import { Song, SongQuery, TrackModel, songItems, pageTotal } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
@@ -71,8 +71,9 @@ struct MyFavoritesPage {
       };
       const result = await ApiService.getFavoriteSongs(query);
       if (result.code === 0 && result.data) {
-        this.total = result.data.total;
-        this.songs = reset ? result.data.items : this.songs.concat(result.data.items);
+        this.total = pageTotal(result.data);
+        const list: Song[] = songItems(result.data);
+        this.songs = reset ? list : this.songs.concat(list);
       }
     } catch (error) {
       console.error('加载收藏歌曲失败: ' + JSON.stringify(error));

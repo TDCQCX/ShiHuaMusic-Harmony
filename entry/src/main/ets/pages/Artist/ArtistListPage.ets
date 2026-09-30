@@ -5,7 +5,7 @@ import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { Artist, ArtistQuery } from '../../types/common';
+import { Artist, ArtistQuery, artistItems, pageTotal } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -75,8 +75,9 @@ struct ArtistListPage {
     try {
       const result = await ApiService.getAllArtists(this.buildQuery(this.currentPage));
       if (result.code === 0 && result.data) {
-        this.total = result.data.total;
-        this.artists = reset ? result.data.items : this.artists.concat(result.data.items);
+        this.total = pageTotal(result.data);
+        const list: Artist[] = artistItems(result.data);
+        this.artists = reset ? list : this.artists.concat(list);
       }
     } catch (error) {
       console.error('加载歌手失败: ' + JSON.stringify(error));

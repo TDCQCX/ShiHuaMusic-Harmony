@@ -15,7 +15,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { ApiResult, Artist, ArtistQuery, PageData, Song, SongQuery, TrackModel } from '../../types/common';
+import { ApiResult, Artist, ArtistQuery, PageData, Song, SongQuery, TrackModel, songItems, artistItems, pageTotal } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
@@ -119,11 +119,11 @@ export struct LibraryPage {
       ]);
       const merged: Song[] = [];
       if (results[0].code === 0 && results[0].data) {
-        this.total = results[0].data.total;
-        results[0].data.items.forEach((song: Song) => merged.push(song));
+        this.total = pageTotal(results[0].data);
+        songItems(results[0].data).forEach((song: Song) => merged.push(song));
       }
       if (results[1].code === 0 && results[1].data) {
-        results[1].data.items.forEach((song: Song) => {
+        songItems(results[1].data).forEach((song: Song) => {
           if (!merged.some((item: Song) => item.songId === song.songId)) {
             merged.push(song);
           }
@@ -157,7 +157,7 @@ export struct LibraryPage {
         this.total = 0;
         return;
       }
-      const artists: Artist[] = artistResult.data.items;
+      const artists: Artist[] = artistItems(artistResult.data);
       const requests: Promise<ApiResult<PageData<Song>>>[] = [];
       artists.forEach((artist: Artist) => {
         requests.push(ApiService.getAllSongs({
@@ -172,7 +172,7 @@ export struct LibraryPage {
       const merged: Song[] = [];
       results.forEach((result: ApiResult<PageData<Song>>) => {
         if (result.code === 0 && result.data) {
-          result.data.items.forEach((song: Song) => {
+          songItems(result.data).forEach((song: Song) => {
             if (!merged.some((item: Song) => item.songId === song.songId)) {
               merged.push(song);
             }
@@ -255,8 +255,9 @@ export struct LibraryPage {
       const newest = await ApiService.getAllSongs({
         pageNum: 1, pageSize: 1, songName: undefined, artistName: undefined, album: undefined
       });
-      if (newest.code === 0 && newest.data && newest.data.items.length > 0) {
-        this.newCover = SafeUtil.text(newest.data.items[0].coverUrl);
+      const newestItems: Song[] = songItems(newest.data);
+      if (newestItems.length > 0) {
+        this.newCover = SafeUtil.text(newestItems[0].coverUrl);
       }
     } catch (error) {
       console.error('加载榜单封面失败: ' + JSON.stringify(error));

@@ -14,7 +14,7 @@ import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { StorageUtil } from '../../utils/StorageUtil';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { Artist, ArtistQuery, Playlist, PlaylistQuery, Song, SongQuery, TrackModel } from '../../types/common';
+import { Artist, ArtistQuery, Playlist, PlaylistQuery, Song, SongQuery, TrackModel, songItems, artistItems, playlistItems } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -121,19 +121,15 @@ struct SearchPage {
       ]);
 
       const merged: Song[] = [];
-      if (results[0].data) {
-        results[0].data.items.forEach((song: Song) => merged.push(song));
-      }
-      if (results[1].data) {
-        results[1].data.items.forEach((song: Song) => {
-          if (!merged.some((item: Song) => item.songId === song.songId)) {
-            merged.push(song);
-          }
-        });
-      }
+      songItems(results[0].data).forEach((song: Song) => merged.push(song));
+      songItems(results[1].data).forEach((song: Song) => {
+        if (!merged.some((item: Song) => item.songId === song.songId)) {
+          merged.push(song);
+        }
+      });
       this.songs = merged;
-      this.artists = results[2].data ? results[2].data.items : [];
-      this.playlists = results[3].data ? results[3].data.items : [];
+      this.artists = artistItems(results[2].data);
+      this.playlists = playlistItems(results[3].data);
 
       if (this.hasNoResult()) {
         const fallback = await ApiService.getRecommendedSongs();

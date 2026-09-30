@@ -8,7 +8,7 @@ import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { Playlist, PlaylistQuery } from '../../types/common';
+import { Playlist, PlaylistQuery, playlistItems } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -38,7 +38,7 @@ struct MyPlaylistsPage {
       const query: PlaylistQuery = { pageNum: 1, pageSize: 50, title: undefined, style: undefined };
       const result = await ApiService.getAllPlaylists(query);
       if (result.code === 0 && result.data) {
-        this.allPlaylists = result.data.items;
+        this.allPlaylists = playlistItems(result.data);
       }
     } catch (error) {
       console.error('加载歌单失败: ' + JSON.stringify(error));
@@ -52,7 +52,7 @@ struct MyPlaylistsPage {
       const query: PlaylistQuery = { pageNum: 1, pageSize: 50, title: undefined, style: undefined };
       const result = await ApiService.getFavoritePlaylists(query);
       if (result.code === 0 && result.data) {
-        this.favoritePlaylists = result.data.items;
+        this.favoritePlaylists = playlistItems(result.data);
       }
     } catch (error) {
       console.error('加载收藏歌单失败: ' + JSON.stringify(error));

@@ -8,7 +8,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { NavParams, Song, TrackModel } from '../../types/common';
+import { NavParams, Song, TrackModel, songItems } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
@@ -60,7 +60,7 @@ struct RankPage {
           pageNum: 1, pageSize: 30, songName: undefined, artistName: undefined, album: undefined
         });
         if (result.code === 0 && result.data) {
-          this.songs = result.data.items;
+          this.songs = songItems(result.data);
         }
       } else {
         const result = await ApiService.getRecommendedSongs();

@@ -247,6 +247,42 @@ export enum PlayerState {
   ERROR = 5
 }
 
+/**
+ * 归一化分页列表（ArkTS 不支持泛型函数，故按业务类型提供显式重载）。
+ *
+ * 后端在无数据时返回 Result.success("未找到相关数据", new PageResult<>(0L, null))，
+ * 即 data 非 null 但 items 为 null；直接 .forEach / .length 会抛 TypeError。
+ * 统一经由此组函数取值，null / undefined 一律归一为空数组。
+ */
+export function songItems(data: PageData<Song> | null | undefined): Song[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+export function artistItems(data: PageData<Artist> | null | undefined): Artist[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+export function playlistItems(data: PageData<Playlist> | null | undefined): Playlist[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+/** 分页总数：后端可能返回 null */
+export function pageTotal(data: PageData<Object> | null | undefined): number {
+  if (data === null || data === undefined || data.total === null || data.total === undefined) {
+    return 0;
+  }
+  return data.total;
+}
+
 /** 业务成功码 */
 export function isSuccess(code: number): boolean {
   return code === 0;

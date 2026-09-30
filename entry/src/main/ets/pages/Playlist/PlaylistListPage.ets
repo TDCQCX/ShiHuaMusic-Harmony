@@ -6,7 +6,7 @@ import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
-import { Playlist, PlaylistQuery } from '../../types/common';
+import { Playlist, PlaylistQuery, playlistItems, pageTotal } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -53,8 +53,9 @@ struct PlaylistListPage {
         ? await ApiService.getFavoritePlaylists(query)
         : await ApiService.getAllPlaylists(query);
       if (result.code === 0 && result.data) {
-        this.total = result.data.total;
-        this.playlists = reset ? result.data.items : this.playlists.concat(result.data.items);
+        this.total = pageTotal(result.data);
+        const list: Playlist[] = playlistItems(result.data);
+        this.playlists = reset ? list : this.playlists.concat(list);
       } else if (reset) {
         this.playlists = [];
         this.total = 0;
