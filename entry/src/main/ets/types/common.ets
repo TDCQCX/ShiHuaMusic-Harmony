@@ -40,8 +40,11 @@ export interface Comment {
   username: string;
   userAvatar: string | null;
   content: string;
+  /** 后端已改为 yyyy-MM-dd HH:mm:ss（此前仅 yyyy-MM-dd） */
   createTime: string;
   likeCount: number;
+  /** 当前登录用户是否已点赞；未登录恒为 false */
+  liked: boolean;
 }
 
 /** 歌曲详情（对应 SongDetailVO） */
@@ -142,6 +145,55 @@ export interface UserInfo {
   introduction: string | null;
 }
 
+/**
+ * 播放历史条目（对应 PlayHistoryVO，接口 /history/getPlayHistory）
+ * coverUrl / audioUrl 已是完整地址（含主机），客户端仍需走 mediaUrl 归一化
+ */
+export interface PlayHistory {
+  songId: number;
+  songName: string;
+  artistName: string;
+  album: string | null;
+  /** 秒的字符串，与 SongVO 口径一致 */
+  duration: string | null;
+  coverUrl: string | null;
+  audioUrl: string | null;
+  releaseTime: string | null;
+  likeStatus: number;
+  /** yyyy-MM-dd HH:mm:ss */
+  playTime: string;
+  /** 累计播放次数 */
+  playCount: number;
+}
+
+/** 风格字典（对应 Style 实体，/style/getAllStyles 与 /genre/getStylesBySong/{id}） */
+export interface Style {
+  styleId: number;
+  name: string;
+}
+
+/**
+ * 我的评论条目（对应 UserCommentVO，接口 /comment/getUserComments）
+ * 注意：不含 username / userAvatar，但已带出被评论对象的名字与封面，无需二次请求详情
+ */
+export interface UserComment {
+  commentId: number;
+  content: string;
+  /** yyyy-MM-dd HH:mm:ss */
+  createTime: string;
+  likeCount: number;
+  liked: boolean;
+  /** 0-歌曲 1-歌单 */
+  type: number;
+  songId: number | null;
+  songName: string | null;
+  artistName: string | null;
+  songCoverUrl: string | null;
+  playlistId: number | null;
+  playlistTitle: string | null;
+  playlistCoverUrl: string | null;
+}
+
 /** 播放器内部曲目模型 */
 export interface TrackModel {
   id: string;
@@ -239,6 +291,11 @@ export interface PlaylistQuery extends PageQuery {
   style?: string;
 }
 
+/** 播放历史查询（对应后端 PlayHistoryDTO；keyword 匹配歌名 / 歌手 / 专辑） */
+export interface PlayHistoryQuery extends PageQuery {
+  keyword?: string;
+}
+
 /** URL 查询参数（显式声明，满足 ArkTS 对象字面量规范） */
 export interface UrlParams {
   email?: string;
@@ -247,6 +304,10 @@ export interface UrlParams {
   content?: string;
   quality?: string;
   level?: string;
+  pageNum?: string;
+  pageSize?: string;
+  type?: string;
+  keyword?: string;
 }
 
 // ========== 网络请求配置 ==========
@@ -309,6 +370,20 @@ export function artistItems(data: PageData<Artist> | null | undefined): Artist[]
 }
 
 export function playlistItems(data: PageData<Playlist> | null | undefined): Playlist[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+export function historyItems(data: PageData<PlayHistory> | null | undefined): PlayHistory[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+export function userCommentItems(data: PageData<UserComment> | null | undefined): UserComment[] {
   if (data === null || data === undefined || data.items === null || data.items === undefined) {
     return [];
   }

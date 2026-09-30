@@ -16,8 +16,8 @@ import { ApiResult, RequestConfig, UrlParams } from '../types/common';
 
 export class HttpUtil {
   /** 默认服务端地址（可在「我的-服务器设置」中修改） */
-  private static baseUrl: string = 'http://192.168.31.83:8080';
-  private static imageBaseUrl: string = 'http://192.168.31.83:9000';
+  private static baseUrl: string = 'http://192.168.31.82:8080';
+  private static imageBaseUrl: string = 'http://192.168.31.82:9000';
   private static token: string = '';
   private static readonly DEFAULT_TIMEOUT: number = 15000;
   /** 401 事件计数，供界面层监听并跳转登录 */
@@ -340,6 +340,10 @@ export class HttpUtil {
     HttpUtil.pushParam(parts, 'content', params.content);
     HttpUtil.pushParam(parts, 'quality', params.quality);
     HttpUtil.pushParam(parts, 'level', params.level);
+    HttpUtil.pushParam(parts, 'pageNum', params.pageNum);
+    HttpUtil.pushParam(parts, 'pageSize', params.pageSize);
+    HttpUtil.pushParam(parts, 'type', params.type);
+    HttpUtil.pushParam(parts, 'keyword', params.keyword);
     if (parts.length === 0) {
       return base;
     }

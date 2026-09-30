@@ -6,7 +6,7 @@
  */
 import { SafeUtil } from './SafeUtil';
 import { HttpUtil } from './HttpUtil';
-import { Song, TrackModel } from '../types/common';
+import { PlayHistory, Song, TrackModel } from '../types/common';
 
 export class TrackMapper {
   /**
@@ -32,6 +32,31 @@ export class TrackMapper {
   static fromSongs(songs: Song[]): TrackModel[] {
     const tracks: TrackModel[] = [];
     songs.forEach((song: Song) => tracks.push(TrackMapper.fromSong(song)));
+    return tracks;
+  }
+
+  /**
+   * PlayHistory -> TrackModel
+   * 与 SongVO 同口径：duration 为「秒」的字符串，coverUrl / audioUrl 已是完整地址。
+   */
+  static fromPlayHistory(item: PlayHistory): TrackModel {
+    const seconds: number = Number(SafeUtil.text(item.duration));
+    const track: TrackModel = {
+      id: item.songId.toString(),
+      title: item.songName,
+      artist: item.artistName,
+      album: SafeUtil.text(item.album),
+      cover: HttpUtil.mediaUrl(item.coverUrl, true),
+      url: HttpUtil.mediaUrl(item.audioUrl, false),
+      duration: isNaN(seconds) ? 0 : Math.round(seconds * 1000),
+      likeStatus: item.likeStatus ?? 0
+    };
+    return track;
+  }
+
+  static fromPlayHistories(items: PlayHistory[]): TrackModel[] {
+    const tracks: TrackModel[] = [];
+    items.forEach((item: PlayHistory) => tracks.push(TrackMapper.fromPlayHistory(item)));
     return tracks;
   }
 }

@@ -6,6 +6,7 @@ import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
+import { FormatUtil } from '../../utils/FormatUtil';
 import { Comment, NavParams } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
@@ -74,55 +75,43 @@ struct SongCommentPage {
   }
 
   /**
-   * 点赞评论。
-   * 后端 likeCount 只做自增，不记录「谁点过赞」，因此这里与小程序保持一致：
-   * 点击即 +1，取消点赞走长按菜单。
+   * 点赞 / 取消点赞。
+   * 后端 likeComment 与 cancelLikeComment 均已幂等，且 CommentVO 回填了 liked，
+   * 因此按 liked 决定方向即可，无需客户端自行防重复。
    */
-  private async like(comment: Comment): Promise<void> {
+  private async toggleLike(comment: Comment): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
+    const wasLiked: boolean = comment.liked;
     try {
-      const result = await ApiService.likeComment(comment.commentId);
+      const result = wasLiked
+        ? await ApiService.cancelLikeComment(comment.commentId)
+        : await ApiService.likeComment(comment.commentId);
       if (result.code === 0) {
-        this.applyLikeDelta(comment.commentId, 1);
+        this.applyLikeState(comment.commentId, !wasLiked);
+        if (wasLiked) {
+          this.showToast('已取消点赞');
+        }
       }
     } catch (error) {
-      console.error('点赞失败: ' + JSON.stringify(error));
-    }
-  }
-
-  /** 取消点赞（对齐小程序 onCommentLongPress 的「取消点赞」） */
-  private async cancelLike(comment: Comment): Promise<void> {
-    if (!this.globalData.getIsLoggedIn()) {
-      NavUtil.push('pages/Login/LoginPage');
-      return;
-    }
-    try {
-      const result = await ApiService.cancelLikeComment(comment.commentId);
-      if (result.code === 0) {
-        this.applyLikeDelta(comment.commentId, -1);
-        this.showToast('已取消点赞');
-      }
-    } catch (error) {
-      console.error('取消点赞失败: ' + JSON.stringify(error));
+      console.error('点赞操作失败: ' + JSON.stringify(error));
     }
   }
 
   /**
-   * 本地更新点赞数，避免整页重载造成列表跳动。
+   * 本地更新点赞状态与计数，避免整页重载造成列表跳动。
    * 后端取消点赞未做下限保护，本地用 Math.max(0, ...) 兜底显示。
    */
-  private applyLikeDelta(commentId: number, delta: number): void {
-    const updated: Comment[] = [];
-    this.comments.forEach((item: Comment) => {
+  private applyLikeState(commentId: number, liked: boolean): void {
+    this.comments = this.comments.map((item: Comment) => {
       if (item.commentId === commentId) {
-        item.likeCount = Math.max(0, item.likeCount + delta);
+        item.liked = liked;
+        item.likeCount = Math.max(0, item.likeCount + (liked ? 1 : -1));
       }
-      updated.push(item);
+      return item;
     });
-    this.comments = updated;
   }
 
   /** 删除评论（后端限制仅本人可删） */
@@ -165,8 +154,8 @@ struct SongCommentPage {
       autoCancel: true,
       sheets: [
         {
-          title: '取消点赞',
-          action: () => this.cancelLike(comment)
+          title: comment.liked ? '取消点赞' : '点赞',
+          action: () => this.toggleLike(comment)
         },
         {
           title: '删除评论',
@@ -256,20 +245,22 @@ struct SongCommentPage {
                     .fontColor(ThemeUtil.getColor('textPrimary'))
                     .margin({ top: 5 })
                   Row() {
-                    Text(comment.createTime)
+                    Text(FormatUtil.formatDateTimeText(comment.createTime))
                       .fontSize(ThemeUtil.getFontSize('xs'))
                       .fontColor(ThemeUtil.getColor('textHint'))
                     Blank()
                     Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.heart'))
+                      SymbolGlyph(comment.liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
                         .fontSize(13)
-                        .fontColor([ThemeUtil.getColor('textHint')])
+                        .fontColor([comment.liked
+                          ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint')])
                       Text(comment.likeCount.toString())
                         .fontSize(ThemeUtil.getFontSize('xs'))
-                        .fontColor(ThemeUtil.getColor('textHint'))
+                        .fontColor(comment.liked
+                          ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
                     }
                     .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-                    .onClick(() => this.like(comment))
+                    .onClick(() => this.toggleLike(comment))
                     .clickEffect({ level: ClickEffectLevel.LIGHT })
                     .gesture(LongPressGesture().onAction(() => this.showCommentActions(comment)))
                   }

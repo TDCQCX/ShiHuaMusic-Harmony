@@ -9,6 +9,9 @@
  * - /playlist/*  PlaylistController
  * - /favorite/*  UserFavoriteController
  * - /comment/*   CommentController
+ * - /history/*   PlayHistoryController
+ * - /style/*     StyleController
+ * - /genre/*     GenreController
  * - /feedback/addFeedback
  *
  * 注意：resetUserPassword、likeComment、cancelLikeComment 等接口在后端是
@@ -25,6 +28,8 @@ import {
   Banner,
   LoginRequest,
   PageData,
+  PlayHistory,
+  PlayHistoryQuery,
   Playlist,
   PlaylistDetail,
   PlaylistQuery,
@@ -34,8 +39,11 @@ import {
   SongDetail,
   SongLyric,
   SongQuery,
+  Style,
   UpdateUserInfoRequest,
+  UserComment,
   UserPasswordRequest,
+  UrlParams,
   UserInfo
 } from '../types/common';
 
@@ -190,6 +198,57 @@ export class ApiService {
 
   static deleteComment(commentId: number): Promise<ApiResult<object>> {
     return HttpUtil.delete<object>('/comment/deleteComment/' + commentId.toString());
+  }
+
+  // ========== 播放历史（需登录，/history/ 在 ROLE_USER 白名单内） ==========
+
+  /** 记录一次播放（幂等：同一首歌只更新时间并累加次数） */
+  static recordPlay(songId: number): Promise<ApiResult<object>> {
+    return HttpUtil.post<object>('/history/recordPlay', undefined, { songId: songId.toString() });
+  }
+
+  /** 分页查询播放历史；keyword 匹配歌名 / 歌手 / 专辑 */
+  static getPlayHistory(query: PlayHistoryQuery): Promise<ApiResult<PageData<PlayHistory>>> {
+    return HttpUtil.post<PageData<PlayHistory>>('/history/getPlayHistory', query);
+  }
+
+  static getPlayHistoryCount(): Promise<ApiResult<number>> {
+    return HttpUtil.get<number>('/history/getPlayHistoryCount');
+  }
+
+  static deleteHistory(songId: number): Promise<ApiResult<object>> {
+    return HttpUtil.delete<object>('/history/deleteHistory/' + songId.toString());
+  }
+
+  static clearHistory(): Promise<ApiResult<object>> {
+    return HttpUtil.delete<object>('/history/clearHistory');
+  }
+
+  // ========== 风格字典（匿名可读） ==========
+
+  /** 全部歌曲风格，按名称排序；无数据时后端 data 为 null */
+  static getAllStyles(): Promise<ApiResult<Style[]>> {
+    return HttpUtil.get<Style[]>('/style/getAllStyles');
+  }
+
+  /** 某首歌实际归属的风格；无关联时后端 data 为 null */
+  static getStylesBySong(songId: number): Promise<ApiResult<Style[]>> {
+    return HttpUtil.get<Style[]>('/genre/getStylesBySong/' + songId.toString());
+  }
+
+  // ========== 我的评论（需登录） ==========
+
+  /**
+   * 当前用户发表过的评论；type 0-歌曲 1-歌单，不传为全部。
+   * 返回的 UserCommentVO 已带出被评论的歌名 / 歌单名与封面，无需二次请求详情。
+   */
+  static getUserComments(pageNum: number, pageSize: number, type?: number): Promise<ApiResult<PageData<UserComment>>> {
+    const params: UrlParams = {
+      pageNum: pageNum.toString(),
+      pageSize: pageSize.toString(),
+      type: type === undefined ? undefined : type.toString()
+    };
+    return HttpUtil.get<PageData<UserComment>>('/comment/getUserComments', params);
   }
 
   // ========== 反馈 ==========

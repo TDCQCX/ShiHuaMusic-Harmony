@@ -12,6 +12,7 @@
     "pages/MyFavorites/MyFavoritesPage",
     "pages/MyPlaylists/MyPlaylistsPage",
     "pages/RecentPlay/RecentPlayPage",
+    "pages/MyComments/MyCommentsPage",
     "pages/PlaylistDetail/PlaylistDetailPage",
     "pages/Playlist/PlaylistListPage",
     "pages/Artist/ArtistListPage",

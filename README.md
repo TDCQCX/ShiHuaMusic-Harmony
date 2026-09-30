@@ -104,8 +104,8 @@ hvigorw assembleHap --mode module -p product=default --no-daemon
 
 | 用途 | 位置 | 默认值 |
 | --- | --- | --- |
-| 接口服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `baseUrl` | `http://192.168.31.83:8080` |
-| 媒体服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `imageBaseUrl` | `http://192.168.31.83:9000` |
+| 接口服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `baseUrl` | `http://192.168.31.82:8080` |
+| 媒体服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `imageBaseUrl` | `http://192.168.31.82:9000` |
 
 运行时优先级：`用户中心 → 服务器设置` 中保存的地址 > 上述默认值。
 界面上保存的地址会持久化到 Preferences，下次启动自动生效。

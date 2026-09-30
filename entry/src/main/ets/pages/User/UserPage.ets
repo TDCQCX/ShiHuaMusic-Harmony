@@ -344,6 +344,8 @@ export struct UserPage {
           this.menuEntry($r('app.media.playlist'), '我的歌单', () => this.requireLogin(() => NavUtil.push('pages/MyPlaylists/MyPlaylistsPage')))
           this.divider()
           this.menuEntry($r('app.media.like'), '我的喜欢', () => this.requireLogin(() => NavUtil.push('pages/MyFavorites/MyFavoritesPage')))
+          this.divider()
+          this.menuEntry($r('app.media.comment'), '我的评论', () => this.requireLogin(() => NavUtil.push('pages/MyComments/MyCommentsPage')))
         } else {
           this.menuEntry($r('app.media.eye_open'), '主题设置', () => this.openThemeDialog(), this.currentThemeLabel())
           this.divider()

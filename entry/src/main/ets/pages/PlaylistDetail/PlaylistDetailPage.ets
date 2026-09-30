@@ -10,6 +10,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
+import { FormatUtil } from '../../utils/FormatUtil';
 import { Comment, NavParams, PlaylistDetail, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
@@ -157,17 +158,37 @@ struct PlaylistDetailPage {
     }
   }
 
+  /**
+   * 点赞 / 取消点赞。
+   * 后端两个接口均已幂等，CommentVO 回填了 liked，无需客户端防重；
+   * 本地按 liked 取反更新，避免整页重载导致列表跳动。
+   */
   private async toggleCommentLike(comment: Comment): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
+    const playlist: PlaylistDetail | null = this.playlist;
+    if (playlist === null) {
+      return;
+    }
+    const wasLiked: boolean = comment.liked;
     try {
-      await ApiService.likeComment(comment.commentId);
-      await this.load();
-      this.activeTab = 1;
+      const result = wasLiked
+        ? await ApiService.cancelLikeComment(comment.commentId)
+        : await ApiService.likeComment(comment.commentId);
+      if (result.code === 0) {
+        playlist.comments = playlist.comments.map((item: Comment) => {
+          if (item.commentId === comment.commentId) {
+            item.liked = !wasLiked;
+            item.likeCount = Math.max(0, item.likeCount + (wasLiked ? -1 : 1));
+          }
+          return item;
+        });
+        this.playlist = playlist;
+      }
     } catch (error) {
-      console.error('点赞失败: ' + JSON.stringify(error));
+      console.error('点赞操作失败: ' + JSON.stringify(error));
     }
   }
 
@@ -421,18 +442,19 @@ struct PlaylistDetailPage {
           .fontColor(ThemeUtil.getColor('textPrimary'))
           .margin({ top: 5 })
         Row() {
-          Text(comment.createTime)
+          Text(FormatUtil.formatDateTimeText(comment.createTime))
             .fontSize(ThemeUtil.getFontSize('xs'))
             .fontColor(ThemeUtil.getColor('textHint'))
           Blank()
           Row({ space: 4 }) {
-            Image($r('app.media.comment'))
-              .width(13)
-              .height(13)
-              .opacity(0.55)
+            SymbolGlyph(comment.liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+              .fontSize(14)
+              .fontColor([comment.liked
+                ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint')])
             Text(comment.likeCount.toString())
               .fontSize(ThemeUtil.getFontSize('xs'))
-              .fontColor(ThemeUtil.getColor('textHint'))
+              .fontColor(comment.liked
+                ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
           }
           .onClick(() => this.toggleCommentLike(comment))
           .clickEffect({ level: ClickEffectLevel.LIGHT })
