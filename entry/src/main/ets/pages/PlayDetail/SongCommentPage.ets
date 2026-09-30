@@ -73,16 +73,114 @@ struct SongCommentPage {
     }
   }
 
+  /**
+   * 点赞评论。
+   * 后端 likeCount 只做自增，不记录「谁点过赞」，因此这里与小程序保持一致：
+   * 点击即 +1，取消点赞走长按菜单。
+   */
   private async like(comment: Comment): Promise<void> {
     if (!this.globalData.getIsLoggedIn()) {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
     try {
-      await ApiService.likeComment(comment.commentId);
-      await this.load();
+      const result = await ApiService.likeComment(comment.commentId);
+      if (result.code === 0) {
+        this.applyLikeDelta(comment.commentId, 1);
+      }
     } catch (error) {
       console.error('点赞失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /** 取消点赞（对齐小程序 onCommentLongPress 的「取消点赞」） */
+  private async cancelLike(comment: Comment): Promise<void> {
+    if (!this.globalData.getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
+      return;
+    }
+    try {
+      const result = await ApiService.cancelLikeComment(comment.commentId);
+      if (result.code === 0) {
+        this.applyLikeDelta(comment.commentId, -1);
+        this.showToast('已取消点赞');
+      }
+    } catch (error) {
+      console.error('取消点赞失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 本地更新点赞数，避免整页重载造成列表跳动。
+   * 后端取消点赞未做下限保护，本地用 Math.max(0, ...) 兜底显示。
+   */
+  private applyLikeDelta(commentId: number, delta: number): void {
+    const updated: Comment[] = [];
+    this.comments.forEach((item: Comment) => {
+      if (item.commentId === commentId) {
+        item.likeCount = Math.max(0, item.likeCount + delta);
+      }
+      updated.push(item);
+    });
+    this.comments = updated;
+  }
+
+  /** 删除评论（后端限制仅本人可删） */
+  private deleteComment(comment: Comment): void {
+    this.getUIContext().showAlertDialog({
+      title: '删除评论',
+      message: '确定要删除这条评论吗？',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除',
+        fontColor: ThemeUtil.getColor('error'),
+        action: () => this.doDelete(comment)
+      }
+    });
+  }
+
+  private async doDelete(comment: Comment): Promise<void> {
+    try {
+      const result = await ApiService.deleteComment(comment.commentId);
+      if (result.code === 0) {
+        await this.load();
+      }
+    } catch (error) {
+      console.error('删除评论失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /** 长按评论：弹出操作面板（取消点赞 / 删除评论），对齐小程序交互 */
+  private showCommentActions(comment: Comment): void {
+    if (!this.globalData.getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
+      return;
+    }
+    this.getUIContext().showActionSheet({
+      title: '评论操作',
+      // message 为必填字段（该 SDK 的 ActionSheetOptions 定义），此处用评论内容摘要
+      message: comment.content.length > 20 ? comment.content.substring(0, 20) + '…' : comment.content,
+      autoCancel: true,
+      sheets: [
+        {
+          title: '取消点赞',
+          action: () => this.cancelLike(comment)
+        },
+        {
+          title: '删除评论',
+          action: () => this.deleteComment(comment)
+        }
+      ]
+    });
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1500 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
     }
   }
 
@@ -163,15 +261,16 @@ struct SongCommentPage {
                       .fontColor(ThemeUtil.getColor('textHint'))
                     Blank()
                     Row({ space: 4 }) {
-                      Image($r('app.media.comment'))
-                        .width(13)
-                        .height(13)
-                        .opacity(0.55)
+                      SymbolGlyph($r('sys.symbol.heart'))
+                        .fontSize(13)
+                        .fontColor([ThemeUtil.getColor('textHint')])
                       Text(comment.likeCount.toString())
                         .fontSize(ThemeUtil.getFontSize('xs'))
                         .fontColor(ThemeUtil.getColor('textHint'))
                     }
+                    .padding({ left: 6, right: 6, top: 4, bottom: 4 })
                     .onClick(() => this.like(comment))
+                    .gesture(LongPressGesture().onAction(() => this.showCommentActions(comment)))
                   }
                   .width('100%')
                   .margin({ top: 6 })
