@@ -1,12 +1,19 @@
 # ShiHuaMusic 鸿蒙端移植计划（v2）
 
+> [!IMPORTANT]
+> **本文件描述的是 2026-08 的移植过程记录，属于历史归档，不代表当前实现。**
+> 当前实现请以 `entry/src/main/ets/` 下的代码为准。
+> 例如文中提到的「登录/注册为模拟逻辑」「大量 TODO」等情况均已完成，
+> 当前登录已真实调用 `ApiService.login + getUserInfo`，代码中 TODO 计数为 0。
+> 服务器地址、媒体地址策略等也已按下文所述之外的新方案实现（见 README「后端配置」）。
+
 > **实施进度（2026-08-04 更新）**
 >
 > 已按本计划完成 **阶段 0、阶段 1、阶段 2**，工程已通过 `hvigor assembleHap` 构建（0 错误，告警仅剩集中于 NavUtil 的 4 条 router 弃用提示）。
 >
 > **联调修复（2026-08-04）**
-> - 接口 timeout 根因：鸿蒙端硬编码 `192.168.66.241:8080` 不可达，后端实际监听 `127.0.0.1:8080`（与 music-client 默认一致）
-> - 修复：默认 API 地址改为 `http://127.0.0.1:8080`；新增服务器设置页（用户中心入口，未登录可用），支持预览器/模拟器/局域网预设 + 自定义，保存即生效并持久化
+> - 接口 timeout 根因：鸿蒙端硬编码 `192.168.66.241:8080`（历史地址，当前默认见 README） 不可达，后端实际监听 `127.0.0.1:8080`（与 music-client 默认一致）
+> - 修复：默认 API 地址改为 `http://127.0.0.1:8080`（历史地址，当前默认见 README）；新增服务器设置页（用户中心入口，未登录可用），支持预览器/模拟器/局域网预设 + 自定义，保存即生效并持久化
 > - 资源地址策略：后端返回的 minIO 图片/音频地址**原样使用**，不做 host 替换；`processImageUrl` 仅对相对路径兜底拼接
 > - UI 对齐 music-client：首页推荐改双列网格 + 封面悬浮播放按钮 + 卡片阴影；全屏播放页模糊封面背景；歌曲行显示"歌手 · 专辑"；歌单卡片悬浮播放按钮；底部播放器封面圆角/阴影/大按钮
 >
@@ -219,7 +226,7 @@
    - 所有页面组件补 `@Entry`；统一导航方案（推荐 `Navigation` + `NavPathStack`，与三 Tab 共存）。
 2. **API 层（以 music-client `api/system.ts` 为唯一契约）**
    - 新增 `ets/api/ApiService.ets`，逐一实现 20+ 接口（get/post/put/patch/delete/upload/download）。
-   - 统一 baseUrl（开发 `192.168.66.241:8080`、图片 `:9000`，可配置）；统一 Token 注入、401 处理、超时重试。
+   - 统一 baseUrl（开发 `192.168.66.241:8080`（历史地址，当前默认见 README）、图片 `:9000`，可配置）；统一 Token 注入、401 处理、超时重试。
 3. **数据模型与映射**
    - `common.ets` 按 client 接口类型重建：`Song`、`PlaylistSong`、`PlaylistDetail`、`Comment`、`SongDetail`、`Artist`、`ArtistDetail`、`UserInfo`、`Result`、`ResultTable`、`trackModel`。
    - 新增 `DataMapper.ets`：client 字段（`songId/songName/artistName/coverUrl/audioUrl/duration(秒)`）→ trackModel 转换，与客户端播放器解耦。
@@ -437,7 +444,7 @@ trackModel { id, title, artist, album, cover, url, duration(ms), likeStatus }   
 
 ## 9. 风险与注意事项
 
-1. **后端契约确认**：以 music-client `api/system.ts` 为准，但鸿蒙端 baseUrl 需与小程序一致（`192.168.66.241:8080`/`:9000`），如有不一致以实际后端为准，映射层兜底字段差异（`userAvatar/avatarUrl`、`userId/id/user_id`）。
+1. **后端契约确认**：以 music-client `api/system.ts` 为准，但鸿蒙端 baseUrl 需与小程序一致（`192.168.66.241:8080`（历史地址，当前默认见 README）/`:9000`），如有不一致以实际后端为准，映射层兜底字段差异（`userAvatar/avatarUrl`、`userId/id/user_id`）。
 2. **歌词为 client 预留功能**：解析工具已写好但接口注释未启用，鸿蒙端先建歌词数据结构与解析模块，播放页预留歌词面板，二期接入。
 3. **后台播放依赖系统能力**：avSession、后台任务权限需在 module.json5 配置，并处理音频焦点与来电暂停。
 4. **头像裁剪**：鸿蒙无现成 vue-cropper，需要基于 PhotoViewPicker + PixelMap 裁剪实现圆形头像，注意真机图片方向/EXIF。

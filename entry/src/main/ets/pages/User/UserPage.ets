@@ -423,11 +423,11 @@ export struct UserPage {
           .fontColor(ThemeUtil.getColor('textHint'))
           .margin({ bottom: ThemeUtil.getSpacing('lg') })
 
-        this.inputField('接口地址', '如 http://192.168.1.10:8080', this.serverUrl, (value: string) => {
+        this.inputField('接口地址', '如 http://192.168.31.83:8080', this.serverUrl, (value: string) => {
           this.serverUrl = value;
           this.serverError = '';
         })
-        this.inputField('资源地址', '如 http://192.168.1.10:9000', this.imageUrl, (value: string) => {
+        this.inputField('资源地址', '如 http://192.168.31.83:9000', this.imageUrl, (value: string) => {
           this.imageUrl = value;
           this.serverError = '';
         })

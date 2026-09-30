@@ -100,10 +100,28 @@ hvigorw assembleHap --mode module -p product=default --no-daemon
 
 ## 后端配置
 
-- API 服务地址：`http://192.168.31.83:8080`
-- 对象存储（MinIO）：`http://192.168.31.83:9000`
-- 后端返回的封面 / 音频地址为完整 MinIO 地址，客户端直接使用，无需二次拼接
-- 修改位置：`entry/src/main/ets/utils/HttpUtil.ets` 中的 `baseUrl` / `imageBaseUrl`
+**服务器地址的单一事实来源**是下面这两个常量（其余位置不要写地址）：
+
+| 用途 | 位置 | 默认值 |
+| --- | --- | --- |
+| 接口服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `baseUrl` | `http://192.168.31.83:8080` |
+| 媒体服务 | `entry/src/main/ets/utils/HttpUtil.ets` 的 `imageBaseUrl` | `http://192.168.31.83:9000` |
+
+运行时优先级：`用户中心 → 服务器设置` 中保存的地址 > 上述默认值。
+界面上保存的地址会持久化到 Preferences，下次启动自动生效。
+
+**媒体地址改写策略**：后端数据库里存的是固定绝对地址（例如 `http://192.168.31.83:9000/...`），
+换机器或换网段后会失效。客户端在 `HttpUtil.mediaUrl()` 中按需改写：
+
+1. 已指向 `imageBaseUrl` → 保留主机与路径，仅做最小转义；
+2. 指向其它主机（历史数据里的 `127.0.0.1` / 旧局域网 IP）→ 只替换协议与主机，保留 path 与 query；
+3. 相对路径 → 拼接 `imageBaseUrl`。
+
+图片地址会追加 `?response-content-type=image/jpeg`，用于绕过 MinIO 对无扩展名封面
+返回 `application/octet-stream` 导致 Image 组件拒绝渲染的问题。
+
+修改默认地址后**必须重新构建并重新安装**（`hvigorw assembleHap`）才会生效；
+只改源码而运行旧包不会看到变化。若不想重新构建，可直接在 App 内的「服务器设置」中改。
 
 ## 版本记录
 
