@@ -14,6 +14,7 @@ import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { StorageUtil } from '../../utils/StorageUtil';
 import { TrackMapper } from '../../utils/TrackMapper';
+import { SongUtil } from '../../utils/SongUtil';
 import { Artist, ArtistQuery, Playlist, PlaylistQuery, Song, SongQuery, TrackModel, songItems, artistItems, playlistItems } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { BottomPlayer } from '../../components/BottomPlayer';
@@ -165,14 +166,11 @@ struct SearchPage {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    const nextStatus: number = song.likeStatus === 1 ? 0 : 1;
     try {
-      const result = nextStatus === 1
-        ? await ApiService.collectSong(song.songId)
-        : await ApiService.cancelCollectSong(song.songId);
-      if (result.code === 0) {
-        song.likeStatus = nextStatus;
-        this.audioManager.setLikeStatus(song.songId, nextStatus);
+      const status: number = await SongUtil.toggleLike(song);
+      if (status >= 0) {
+        this.songs = SongUtil.applyLike(this.songs, song.songId, status);
+        this.audioManager.setLikeStatus(song.songId, status);
       }
     } catch (error) {
       console.error('收藏失败: ' + JSON.stringify(error));

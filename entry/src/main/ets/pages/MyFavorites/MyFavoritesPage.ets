@@ -7,6 +7,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
+import { SongUtil } from '../../utils/SongUtil';
 import { Song, SongQuery, TrackModel, songItems, pageTotal } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
@@ -96,7 +97,7 @@ struct MyFavoritesPage {
     try {
       const result = await ApiService.cancelCollectSong(song.songId);
       if (result.code === 0) {
-        this.songs = this.songs.filter((item: Song) => item.songId !== song.songId);
+        this.songs = SongUtil.removeById(this.songs, song.songId);
         this.total = Math.max(0, this.total - 1);
         this.audioManager.setLikeStatus(song.songId, 0);
       }

@@ -10,6 +10,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
+import { SongUtil } from '../../utils/SongUtil';
 import { Banner, Playlist, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { SectionHeader } from '../../components/common/SectionHeader';
@@ -94,14 +95,12 @@ export struct IndexPage {
       NavUtil.push('pages/Login/LoginPage');
       return;
     }
-    const nextStatus: number = song.likeStatus === 1 ? 0 : 1;
     try {
-      const result = nextStatus === 1
-        ? await ApiService.collectSong(song.songId)
-        : await ApiService.cancelCollectSong(song.songId);
-      if (result.code === 0) {
-        song.likeStatus = nextStatus;
-        this.audioManager.setLikeStatus(song.songId, nextStatus);
+      const status: number = await SongUtil.toggleLike(song);
+      if (status >= 0) {
+        // 写回新数组引用，确保 @Prop 的 SongRow 能刷新收藏图标
+        this.songs = SongUtil.applyLike(this.songs, song.songId, status);
+        this.audioManager.setLikeStatus(song.songId, status);
       }
     } catch (error) {
       console.error('收藏操作失败: ' + JSON.stringify(error));

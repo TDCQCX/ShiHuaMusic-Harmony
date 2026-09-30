@@ -15,6 +15,7 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
+import { SongUtil } from '../../utils/SongUtil';
 import { ApiResult, Artist, ArtistQuery, PageData, Song, SongQuery, TrackModel, songItems, artistItems, pageTotal } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -228,14 +229,7 @@ export struct LibraryPage {
         ? await ApiService.collectSong(song.songId)
         : await ApiService.cancelCollectSong(song.songId);
       if (result.code === 0) {
-        const updated: Song[] = [];
-        this.songs.forEach((item: Song) => {
-          if (item.songId === song.songId) {
-            item.likeStatus = nextStatus;
-          }
-          updated.push(item);
-        });
-        this.songs = updated;
+        this.songs = SongUtil.applyLike(this.songs, song.songId, nextStatus);
         this.audioManager.setLikeStatus(song.songId, nextStatus);
       }
     } catch (error) {
