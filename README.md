@@ -30,7 +30,8 @@
 ### 用户系统
 - 注册、登录、找回密码（邮箱验证码）
 - 个人中心：头像选择上传（相册 + 居中裁剪）、用户名 / 邮箱 / 手机 / 个人简介编辑
-- 我的喜欢、最近播放、我的歌单、歌单收藏
+- 播放历史（本地缓存 + 云端同步，换设备后仍在；底部播放器切歌、自动播放下一首、播放队列点选均会记录）
+- 我的喜欢、最近播放、我的歌单、歌单收藏、我的评论
 - 意见反馈、主题设置（白色 / 黑色全局切换，深色模式组件配色独立适配）
 
 ## 技术栈
@@ -42,7 +43,7 @@
 | 音频播放 | AVPlayer（@kit.MediaKit） |
 | 系统播控 | AVSession（@kit.AVSessionKit）：通知栏、锁屏、播控中心、蓝牙控制 |
 | 网络请求 | @ohos.net.http（HttpUtil 统一封装：Token 注入、401 处理、超时控制） |
-| 本地存储 | @ohos.data.preferences（主题、播放状态、播放历史、Token 持久化） |
+| 本地存储 | @ohos.data.preferences（主题、播放状态、Token 持久化、播放历史本地缓存） |
 | 系统深色模式 | @ohos.display |
 | 相册 / 图片 | @kit.MediaLibraryKit、@kit.ImageKit（头像选择与裁剪） |
 | 文件系统 | @kit.CoreFileKit（fileIo） |

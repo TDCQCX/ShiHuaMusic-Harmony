@@ -6,10 +6,13 @@
  * 最近播放采用「本地缓存 + 云端同步」：
  * - 本机始终保留一份缓存，离线也能看最近播放；
  * - 登录后拉取云端历史并以云端为准（换设备后仍能看到）；
- * - 播放时上报 /history/recordPlay，失败只记日志，绝不阻断播放链路。
+ * - 上报挂在 AudioManager 的 onTrackChange 上（本类构造时注册一次）：
+ *   底部播放器的下一首 / 上一首、自然播完自动切歌、播放队列点选都会触发，
+ *   因此覆盖全部切歌路径；同一首歌用 lastReportedSongId 折叠重复回调，
+ *   失败只记日志，绝不阻断播放链路。
  */
 import { ApiService } from '../api/ApiService';
-import { AudioManager } from './AudioManager';
+import { AudioManager, TrackChangeListener } from './AudioManager';
 import { HttpUtil } from './HttpUtil';
 import { StorageUtil } from './StorageUtil';
 import { TrackMapper } from './TrackMapper';
@@ -25,9 +28,32 @@ export class GlobalDataManager {
   private historyFromCloud: boolean = false;
   private initialized: boolean = false;
   private audioManager: AudioManager;
+  /** 已注册轨道变化监听，避免重复注册 */
+  private trackListenerRegistered: boolean = false;
+  /** 最近一次已上报的曲目，避免「列表点击」与「轨道变化」重复上报同一首 */
+  private lastReportedSongId: string = '';
+
+  /**
+   * 轨道变化监听：消费 AudioManager 已经广播的 onTrackChange。
+   * 底部播放器的下一首 / 上一首、自然播完自动切歌、播放队列点选都会触发
+   * notifyTrack，因此这里能覆盖全部切歌路径，不依赖各页面手动调用。
+   */
+  private trackChangeListener: TrackChangeListener = (track: TrackModel) => {
+    this.onTrackChanged(track);
+  };
 
   private constructor() {
     this.audioManager = AudioManager.getInstance();
+    this.registerTrackListener();
+  }
+
+  /** 只注册一次：单例构造时执行，重复调用直接忽略 */
+  private registerTrackListener(): void {
+    if (this.trackListenerRegistered) {
+      return;
+    }
+    this.trackListenerRegistered = true;
+    this.audioManager.onTrackChange(this.trackChangeListener);
   }
 
   static getInstance(): GlobalDataManager {
@@ -187,20 +213,54 @@ export class GlobalDataManager {
   }
 
   /**
-   * 记录一次播放。
-   * 本地缓存立即更新（界面无感），云端上报失败仅记日志，不影响播放。
+   * 只更新本地缓存（列表页点击播放时调用）。
+   *
+   * 云端上报不在这里做：轨道变化监听 onTrackChanged 会在播放真正开始时
+   * 统一上报，从而覆盖「下一首 / 上一首 / 自然播完自动切歌 / 队列点选」
+   * 等所有路径。若这里也上报，同一首歌会被记两次。
    */
   async addRecentPlay(track: TrackModel): Promise<void> {
+    await this.applyLocalHistory(track);
+  }
+
+  /**
+   * 轨道变化：本地置顶 + 云端上报。
+   * 仅消费 AudioManager 广播出来的事件，不改动它的状态机与切歌逻辑。
+   */
+  private onTrackChanged(track: TrackModel): void {
+    this.applyLocalHistory(track).then(() => {
+      this.reportPlayOnce(track.id);
+    });
+  }
+
+  /** 本地缓存：去重 + 置顶 + 限长，并落盘 */
+  private async applyLocalHistory(track: TrackModel): Promise<void> {
     this.recentPlayHistory = this.recentPlayHistory.filter((item: TrackModel) => item.id !== track.id);
     this.recentPlayHistory.unshift(track);
     if (this.recentPlayHistory.length > GlobalDataManager.HISTORY_LOCAL_LIMIT) {
       this.recentPlayHistory = this.recentPlayHistory.slice(0, GlobalDataManager.HISTORY_LOCAL_LIMIT);
     }
     await this.cacheHistoryLocally();
-    await this.reportPlayToCloud(track.id);
   }
 
-  /** 上报播放到云端；失败静默，绝不抛出以免影响播放 */
+  /**
+   * 上报播放，同一首歌只报一次。
+   *
+   * AudioManager 的 notifyTrack 既在「真正开始播放」时触发，也会在
+   * 收藏态刷新 / 退出登录清态时触发；再加上列表页的 addRecentPlay，
+   * 同一首歌会出现多次回调。这里用 lastReportedSongId 折叠掉重复回调，
+   * 保证一首歌在一个播放轮次里只上报一次（后端只更新 playTime、累加 playCount）。
+   * 手动重播同一首歌会再次上报，播放次数正常递增。
+   */
+  private reportPlayOnce(songId: string): void {
+    if (songId === this.lastReportedSongId) {
+      return;
+    }
+    this.lastReportedSongId = songId;
+    this.reportPlayToCloud(songId);
+  }
+
+  /** 上报播放到云端；未登录直接跳过，失败静默，绝不抛出以免影响播放 */
   private async reportPlayToCloud(songId: string): Promise<void> {
     if (!this.isLoggedIn || !HttpUtil.hasToken()) {
       return;
@@ -221,6 +281,10 @@ export class GlobalDataManager {
    */
   async removeRecentPlay(id: string): Promise<void> {
     this.recentPlayHistory = this.recentPlayHistory.filter((item: TrackModel) => item.id !== id);
+    // 删掉的正是最近上报过的曲目时放开去重，允许它下次播放重新计入历史
+    if (id === this.lastReportedSongId) {
+      this.lastReportedSongId = '';
+    }
     await this.cacheHistoryLocally();
     if (!this.isLoggedIn || !HttpUtil.hasToken()) {
       return;
