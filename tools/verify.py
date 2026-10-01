@@ -9,7 +9,10 @@
 用法：
     python tools/verify.py            # 全量检查
     python tools/verify.py --init     # 重新冻结基线（仅在有意变更基线时使用）
-    python tools/verify.py --json     # 额外输出机器可读结果到 tools/.last-verify.json
+    python tools/verify.py --json     # 兼容保留（结果始终写入 tools/.last-verify.json）
+
+结果会连同**工作区源码指纹**一起写入 tools/.last-verify.json，
+供 tools/audit.py 判断「verify 的结论是否对应当前这份代码」（见 HANDOFF 3.5）。
 
 退出码：0 = 全部通过；1 = 有失败项。
 
@@ -17,6 +20,8 @@
 构建请用 tools/build.bat（后台跑，见 HANDOFF.md 3.4）。
 """
 import argparse
+import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -27,6 +32,53 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ETS = ROOT / 'entry' / 'src' / 'main' / 'ets'
 BASELINE_PATH = ROOT / 'tools' / 'baseline.json'
 RESULT_PATH = ROOT / 'tools' / '.last-verify.json'
+
+# ---------------------------------------------------------------- 源码指纹
+
+# 指纹范围写死，不做全仓库扫描：扫描范围一变，指纹就失去可比性。
+FINGERPRINT_ROOT_FILES = (
+    'oh-package.json5',
+    'build-profile.json5',
+    'entry/oh-package.json5',
+    'entry/src/main/resources/base/profile/main_pages.json',
+)
+FINGERPRINT_ETS_DIR = 'entry/src/main/ets'
+FINGERPRINT_PREFIX_LEN = 16
+
+
+def fingerprint_files():
+    """指纹覆盖的文件（相对仓库根，已排序）"""
+    names = list(FINGERPRINT_ROOT_FILES)
+    names += [rel(f) for f in sorted((ROOT / FINGERPRINT_ETS_DIR).rglob('*.ets'))]
+    return sorted(names)
+
+
+def file_digest(path):
+    """单文件内容 sha256 前 16 位（原始字节，不做编码转换）"""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:FINGERPRINT_PREFIX_LEN]
+
+
+def workspace_fingerprint():
+    """
+    工作区源码指纹：
+      逐文件取内容 sha256 前 16 位 -> 按「相对路径」排序后拼成 'path:hash' 行
+      -> 整体再取一次 sha256 前 16 位作为 digest。
+    排序保证与文件遍历顺序无关，同样的代码永远得到同样的 digest。
+    """
+    per_file = {}
+    for name in fingerprint_files():
+        path = ROOT / name
+        per_file[name] = file_digest(path) if path.exists() else '<missing>'
+    joined = '\n'.join(f'{name}:{per_file[name]}' for name in sorted(per_file))
+    digest = hashlib.sha256(joined.encode('utf-8')).hexdigest()[:FINGERPRINT_PREFIX_LEN]
+    return {
+        'algorithm': 'sha256-16',
+        'scope': FINGERPRINT_ROOT_FILES + (FINGERPRINT_ETS_DIR + '/**/*.ets',),
+        'file_count': len(per_file),
+        'files': {name: per_file[name] for name in sorted(per_file)},
+        'digest': digest,
+    }
+
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -268,7 +320,8 @@ def run_checks(base):
 def main():
     ap = argparse.ArgumentParser(description='ShiHuaMusic 测试基准校验')
     ap.add_argument('--init', action='store_true', help='重新冻结基线')
-    ap.add_argument('--json', action='store_true', help='输出 JSON 结果')
+    ap.add_argument('--json', action='store_true',
+                    help='兼容保留：结果始终写入 tools/.last-verify.json')
     args = ap.parse_args()
 
     if args.init:
@@ -294,14 +347,19 @@ def main():
     print('-' * 72)
     print(f'结果：{passed}/{total} 通过')
 
-    if args.json:
-        payload = {
-            'passed': passed,
-            'total': total,
-            'checks': [{'id': c, 'ok': o, 'detail': d} for c, o, d in results],
-        }
-        RESULT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
-                               encoding='utf-8', newline='\n')
+    # 结果始终落盘（含源码指纹），audit.py 靠它判断结论是否对应当前代码
+    fingerprint = workspace_fingerprint()
+    payload = {
+        'passed': passed,
+        'total': total,
+        'checks': [{'id': c, 'ok': o, 'detail': d} for c, o, d in results],
+        'fingerprint': fingerprint,
+        'timestamp': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'head': head_rev(),
+    }
+    RESULT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
+                           encoding='utf-8', newline='\n')
+    print(f'源码指纹：{fingerprint["digest"]}（{fingerprint["file_count"]} 个文件）')
 
     if passed != total:
         print()
@@ -310,6 +368,16 @@ def main():
     print()
     print('静态校验全部通过。下一步：tools/build.bat 后台构建 + python tools/audit.py 审计本次改动。')
     return 0
+
+
+def head_rev():
+    """当前提交号（取不到就留空，不影响指纹判定）"""
+    try:
+        r = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT,
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        return r.stdout.strip() if r.returncode == 0 else ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 if __name__ == '__main__':

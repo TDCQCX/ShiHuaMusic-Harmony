@@ -116,9 +116,9 @@ hvigorw assembleHap --mode module -p product=default --no-daemon
 | 脚本 | 作用 |
 | --- | --- |
 | `tools/run-checks.bat` | 一键四关：校验器自测 → 静态基准校验 → 构建 → 改动审计 |
-| `tools/verify.py` | 静态检查 17 项既有约束（路由一致性、接口路径集合、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、换色与动效冲突等） |
-| `tools/audit.py` | 对「本次改动」做定向审计，输出受保护文件命中与踩坑风险行，报告落盘 `tools/audit-logs/` |
-| `tools/selftest.py` | 校验器自测：确认上述检查在约束被破坏时确实会失败 |
+| `tools/verify.py` | 静态检查 17 项既有约束（路由一致性、接口路径集合、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、换色与动效冲突等），并把结果连同**源码指纹**写入 `tools/.last-verify.json` |
+| `tools/audit.py` | 对「本次改动」做定向审计，输出受保护文件命中与踩坑风险行；**比对源码指纹**，发现 verify 结论不是针对当前代码时给出 WARN；报告落盘 `tools/audit-logs/` |
+| `tools/selftest.py` | 校验器自测：确认上述检查与新鲜度判断在应当报警时确实会报警 |
 | `tools/baseline.json` | 事实快照基线（文件数、路由、接口路径等） |
 
 ```bat
@@ -129,6 +129,15 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80
 
 判定：末尾 `SUMMARY  SELFTEST=0  VERIFY=0  BUILD=0  AUDIT=?`；
 前三项必须为 `0`，`AUDIT=1` 表示命中受保护文件或已知风险模式，需逐条人工确认。
+
+**源码指纹与新鲜度**：`verify.py` 对固定范围（`entry/src/main/ets/**/*.ets`、
+`main_pages.json`、两个 `oh-package.json5`、`build-profile.json5`）逐文件取
+`sha256` 前 16 位，整个集合再算一个总 digest 写进 `tools/.last-verify.json`。
+`audit.py` 每次都会重算并比对，报告开头打印「本次审计指纹 / verify 记录指纹」。
+**分开跑时**（先 `verify.py`、中间又改了几个文件、再 `audit.py`），audit 会明确提示
+「verify 结果已过期，请重跑 `tools/verify.py`」并列出差异文件 —— 这是 WARN 而非阻断
+（audit 本身是静态扫描，不依赖 verify 结论），但此时**不能**说这份代码「已验证」。
+
 细节见 [`HANDOFF.md`](HANDOFF.md) 第 3.5 节。
 
 ## 后端配置

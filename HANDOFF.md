@@ -189,10 +189,10 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80      # 稍�
 
 | 关 | 工具 | 作用 | 判定 |
 | --- | --- | --- | --- |
-| 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 6 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器的风险规则正例全抓、负例全放过 | 必须 `0` |
-| 2/4 | `tools/verify.py --json` | **静态基准校验 17 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径集合、页面不写 URL、仓库卫生 | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
+| 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 6 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器风险规则正例全抓/负例全放过、源码指纹算法可重复、新鲜度判断该报警时报警 | 必须 `0` |
+| 2/4 | `tools/verify.py --json` | **静态基准校验 17 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径集合、页面不写 URL、仓库卫生。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
 | 3/4 | hvigorw `assembleHap` | 编译构建 | 必须 `BUILD SUCCESSFUL` + `HVIGOR_EXIT=0` |
-| 4/4 | `tools/audit.py --out` | **改动审计**：改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
+| 4/4 | `tools/audit.py --out` | **改动审计**：比对源码指纹 → 改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
 
 单项手动用法：
 
@@ -208,8 +208,28 @@ D:\python\python.exe tools\verify.py --init          :: 重新冻结基线（仅
 40 个接口路径、`UrlParams` 字段、组件清单）。有意新增页面/接口后，跑一次 `--init` 更新基线，
 并在提交说明里写清「基线为何变化」。
 
+**源码指纹与新鲜度（分开跑时最容易踩）**：
+`verify.py` 除检查结果外还会写一份**工作区源码指纹**到 `tools/.last-verify.json` ——
+对固定范围（`entry/src/main/ets/**/*.ets`、`main_pages.json`、两个 `oh-package.json5`、
+`build-profile.json5`；**范围写死，不扫全仓库**）逐文件取内容 `sha256` 前 16 位，
+按相对路径排序拼接后再取一次 `sha256` 前 16 位作为总 digest。
+`audit.py` 每次重算当前指纹并比对，报告开头固定打印：
+「本次审计源码指纹 / verify 记录指纹」。
+
+- 两者一致 → 报告标「一致」，无额外段。
+- 不一致 → 打印 `## ! WARN · verify 结果与当前代码的一致性`，
+  明确要求「重跑 `tools/verify.py`」，并列出是哪几个文件变了。
+- **这是 WARN 不是 BLOCK**：audit 本身是静态扫描，不依赖 verify 的结论，
+  退出码仍只反映受保护文件与风险模式。但它意味着「已验证」这句话对应的
+  不是当前代码 —— 此时按 10.1 的说法，**不算做完**。
+
+顺带一提：`run-checks.bat` 是「verify 紧接 audit」，所以正常走四关时两者天然一致；
+只有手动分开跑（改完再 audit）才会触发这个 WARN，而这正是它存在的意义。
+
 **为什么要有 1/4 这一关**：校验器最容易退化成「永远 PASS」的摆设。
-`selftest.py` 每次都在临时副本里真破坏一次约束并断言被抓出，确保第 2 关的结果可信。
+`selftest.py` 每次都在临时副本里真破坏一次约束并断言被抓出，
+并且独立验证新鲜度判断的正反例（塞假指纹必须报警、塞相同指纹必须不报警，
+甚至把 `audit.py` 改成「永远 fresh」时 selftest 会立刻失败），确保第 2、4 关的结论可信。
 
 **这四关都通过也不等于功能正确**：静态校验覆盖不到播放行为、网络时序与 UI 观感，
 第 11.2 节列的那些仍然必须真机确认。
@@ -762,9 +782,10 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 - 本文档与其他文档的关系：
   - `README.md` —— 面向使用者的功能说明与构建入门（保持准确）。
   - `HANDOFF.md`（本文件）—— 面向接手者的心智模型、约束与踩坑。
-  - `tools/` —— **可执行的约束**：`verify.py`（静态基准校验）、
-    `audit.py`（改动审计）、`selftest.py`（校验器自测）、
-    `run-checks.bat`（四关一键）、`baseline.json`（事实快照）。
+  - `tools/` —— **可执行的约束**：`verify.py`（静态基准校验 + 源码指纹）、
+    `audit.py`（改动审计 + 新鲜度比对）、`selftest.py`（校验器自测）、
+    `run-checks.bat`（四关一键）、`baseline.json`（事实快照）、
+    `.last-verify.json`（verify 结论 + 指纹，已 gitignore）。
   - `MIGRATION_PLAN.md` / `PROJECT_OVERVIEW.md` —— **历史归档，已标注过期**，
     只在追溯移植过程时参考，禁止据此改代码。
 - **新增/修改一个约束时，同步改 `tools/verify.py`**：约束只写在文档里会被忽略，

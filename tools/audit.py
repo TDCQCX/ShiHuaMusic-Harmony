@@ -14,6 +14,11 @@
     python tools/audit.py --range HEAD~1   # 审计某段范围
     python tools/audit.py --out            # 额外把报告写入 tools/audit-logs/
 
+报告开头会打印「本次审计指纹 / verify 记录指纹」。两者不一致（或缺少
+tools/.last-verify.json）时给出 WARN：说明「已验证」这句话对应的不是当前代码，
+需要重跑 tools/verify.py。WARN 不影响退出码 —— audit 是静态扫描，
+不依赖 verify 的结论，退出码只反映受保护文件与风险模式的命中。
+
 退出码：0 = 无阻断项；1 = 存在需要处理的高风险项。
 """
 import argparse
@@ -26,7 +31,163 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROOT_S = str(ROOT)
-AUDIT_LOG_DIR = ROOT / 'tools' / 'audit-logs'
+TOOLS_DIR = ROOT / 'tools'
+AUDIT_LOG_DIR = TOOLS_DIR / 'audit-logs'
+VERIFY_RESULT_PATH = TOOLS_DIR / '.last-verify.json'
+
+
+# ---------------------------------------------------------------- verify 新鲜度
+
+
+def load_verify_module():
+    """
+    加载同目录的 verify.py 以复用它的 workspace_fingerprint()。
+    指纹算法只能有一份实现，否则 audit 与 verify 的判定会悄悄分叉。
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('shihua_verify', str(TOOLS_DIR / 'verify.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_verify_record():
+    """读取 verify 的结果文件，返回 (记录, 状态)"""
+    if not VERIFY_RESULT_PATH.exists():
+        return None, 'missing'
+    try:
+        return json.loads(VERIFY_RESULT_PATH.read_text(encoding='utf-8')), 'ok'
+    except Exception:  # noqa: BLE001
+        return None, 'unreadable'
+
+
+def compare_fingerprints(record, current):
+    """
+    纯函数：把「verify 记录」与「当前指纹」比对，得出新鲜度结论。
+    单独抽出来是为了让 tools/selftest.py 能塞假记录做正反例，而不必改真实文件。
+    """
+    info = {
+        'state': 'missing',
+        'current': current['digest'],
+        'current_files': current['files'],
+        'verified': '',
+        'verified_at': '',
+        'verified_head': '',
+        'changed': [],
+    }
+    if record is None:
+        return info
+
+    info['verified_at'] = record.get('timestamp', '')
+    info['verified_head'] = record.get('head', '')
+    fingerprint = record.get('fingerprint') or {}
+    verified_digest = fingerprint.get('digest') or ''
+    info['verified'] = verified_digest
+
+    if not verified_digest:
+        info['state'] = 'no-fingerprint'
+        return info
+
+    if verified_digest == current['digest']:
+        info['state'] = 'fresh'
+        return info
+
+    info['state'] = 'stale'
+    old_files = fingerprint.get('files') or {}
+    new_files = current['files']
+    for name in sorted(set(old_files) | set(new_files)):
+        old = old_files.get(name)
+        new = new_files.get(name)
+        if old != new:
+            if old is None:
+                info['changed'].append(f'新增 `{name}`')
+            elif new is None:
+                info['changed'].append(f'删除 `{name}`')
+            else:
+                info['changed'].append(f'修改 `{name}`')
+    return info
+
+
+def check_freshness():
+    """
+    判断「verify 的结论是否对应当前这份代码」。
+
+    audit 本身是静态扫描，不依赖 verify 的结论，所以不一致只算 WARN：
+    但必须让人知道，报告里的 verify 结果对应的不是当前代码。
+
+    返回 dict：
+      state        fresh / stale / missing / unreadable / no-fingerprint
+      current      当前工作区指纹 digest
+      verified     verify 记录里的 digest（可能为空）
+      verified_at  verify 记录的时间戳
+      changed      指纹不一致时，逐文件 diff 出的变化清单
+    """
+    current = load_verify_module().workspace_fingerprint()
+    record, status = load_verify_record()
+    if status == 'unreadable':
+        # 文件在但读不出来：给一个与「缺失」不同的状态，便于区分排查方向
+        info = compare_fingerprints(None, current)
+        info['state'] = 'unreadable'
+        return info
+    return compare_fingerprints(record, current)
+
+
+def freshness_warn_lines(info):
+    """
+    新鲜度不通过时要打印的 WARN 段（通过时返回空列表）。
+    单独抽成函数，便于 tools/selftest.py 断言「该报警时真报警」。
+    """
+    state = info['state']
+    if state == 'fresh':
+        return []
+
+    lines = ['## ! WARN · verify 结果与当前代码的一致性', '']
+    if state == 'stale':
+        lines.append('- **verify 结果已过期，请重跑 `tools/verify.py`**'
+                     '（或直接跑 `tools/run-checks.bat` 四关）。')
+        lines.append('- 指纹不一致意味着：下面列出的改动**没有**被当前这份 verify 结论覆盖。')
+        if info['changed']:
+            lines.append('- 指纹差异来自：')
+            for item in info['changed'][:20]:
+                lines.append(f'  - {item}')
+            if len(info['changed']) > 20:
+                lines.append(f'  - …共 {len(info["changed"])} 处')
+    elif state == 'missing':
+        lines.append('- **缺少 `tools/.last-verify.json`：本次审计没有可比的 verify 结论。**')
+        lines.append('- 先跑 `tools/verify.py`（或 `tools/run-checks.bat`）再谈验收。')
+    elif state == 'no-fingerprint':
+        lines.append('- **verify 记录没有源码指纹**（旧版本 `verify.py` 写出）。')
+        lines.append('- 重跑一次 `tools/verify.py` 即可补上。')
+    else:
+        lines.append('- **`tools/.last-verify.json` 无法解析**，请重跑 `tools/verify.py` 重建。')
+    lines.append('')
+    lines.append('> 这一项是 WARN 而非阻断：audit 本身是静态扫描，不依赖 verify 的结论；'
+                 '但它说明「已验证」这句话对应的可能不是当前代码。')
+    lines.append('')
+    return lines
+
+
+FRESHNESS_WORDING = {
+    'fresh': '一致',
+    'stale': '不一致 —— verify 结果已过期',
+    'missing': '缺少 verify 记录',
+    'unreadable': 'verify 记录无法解析',
+    'no-fingerprint': 'verify 记录没有指纹（旧版本产物）',
+}
+
+
+def freshness_lines(info):
+    """审计报告开头要打印的两行指纹说明"""
+    word = FRESHNESS_WORDING.get(info['state'], info['state'])
+    detail = f'（{word}'
+    if info['verified_at']:
+        detail += f'，{info["verified_at"]}'
+    detail += '）'
+    return [
+        f"- 本次审计源码指纹：`{info['current']}`",
+        f"- verify 记录指纹：`{info['verified'] or '(无)'}`{detail}",
+    ]
+
 
 try:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -226,13 +387,18 @@ def main():
         scope = '工作区改动'
 
     entries = changed_entries(mode, rev)
+    freshness = check_freshness()
     lines = []
     lines.append('# 改动审计报告')
     lines.append('')
     lines.append(f'- 时间：{datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}')
     lines.append(f'- 范围：{scope}')
     lines.append(f'- 基线：`{git("rev-parse", "--short", "HEAD").strip()}`')
+    lines.extend(freshness_lines(freshness))
     lines.append('')
+
+    if freshness['state'] != 'fresh':
+        lines.extend(freshness_warn_lines(freshness))
 
     if not entries:
         lines.append('本次范围内没有改动文件。')
@@ -307,17 +473,26 @@ def main():
     lines.append('')
 
     blocking = bool(protected_hits) or bool(risk_hits)
+    stale = freshness['state'] != 'fresh'
     lines.append('## 结论')
     lines.append('')
     if blocking:
         lines.append(f'**存在 {len(protected_hits)} 个受保护文件改动、{len(risk_hits)} 条风险命中 —— 逐条确认后方可提交。**')
     else:
         lines.append('**未发现违反既有约束的改动。**')
+    if stale:
+        lines.append('')
+        lines.append('**另需处理上面的 WARN：verify 结论与当前代码指纹不一致，'
+                     '重跑 `tools/verify.py`（或 `tools/run-checks.bat`）后再验收。**')
+    lines.append('')
+    lines.append(f'- 本次审计指纹：`{freshness["current"]}`')
+    lines.append(f'- verify 指纹：`{freshness["verified"] or "(无)"}` —— {FRESHNESS_WORDING.get(freshness["state"], freshness["state"])}')
 
     report = '\n'.join(lines)
     print(report)
     if args.out:
         _write_log(report)
+    # 退出码语义保持不变：只有受保护文件/风险命中才为 1，新鲜度是 WARN 不阻断
     return 1 if blocking else 0
 
 

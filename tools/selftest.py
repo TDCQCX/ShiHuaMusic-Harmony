@@ -34,6 +34,7 @@ COPY_FILES = [
     'entry/oh-package.json5',
     'entry/src/main/resources/base/profile/main_pages.json',
     'tools/verify.py',
+    'tools/audit.py',
     'tools/baseline.json',
 ]
 
@@ -118,12 +119,180 @@ AUDIT_RULE_GOOD = [
 ]
 
 
+def load_verify_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('shihua_verify', str(ROOT / 'tools' / 'verify.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_audit_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location('shihua_audit', str(ROOT / 'tools' / 'audit.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_fingerprint_algorithm():
+    """
+    指纹算法本身的性质：范围写死、与遍历顺序无关、内容变化必然导致 digest 变化。
+    """
+    verify = load_verify_module()
+    problems = []
+
+    if verify.FINGERPRINT_ROOT_FILES != (
+            'oh-package.json5', 'build-profile.json5', 'entry/oh-package.json5',
+            'entry/src/main/resources/base/profile/main_pages.json'):
+        problems.append('指纹范围被改动：FINGERPRINT_ROOT_FILES 与约定不一致')
+    if verify.FINGERPRINT_ETS_DIR != 'entry/src/main/ets':
+        problems.append('指纹范围被改动：FINGERPRINT_ETS_DIR 与约定不一致')
+    if verify.FINGERPRINT_PREFIX_LEN != 16:
+        problems.append('单文件摘要长度不是 16 位')
+
+    first = verify.workspace_fingerprint()
+    second = verify.workspace_fingerprint()
+    if first['digest'] != second['digest']:
+        problems.append('同一份代码两次指纹不一致（算法不确定）')
+    if len(first['digest']) != verify.FINGERPRINT_PREFIX_LEN:
+        problems.append('总 digest 长度与单文件摘要长度不一致')
+
+    # 范围必须落在这些固定文件上，而不是扫了全仓库
+    names = verify.fingerprint_files()
+    if len(names) != len(set(names)):
+        problems.append('指纹文件清单有重复项')
+    if not all(n.endswith('.ets') or n in verify.FINGERPRINT_ROOT_FILES for n in names):
+        problems.append('指纹范围里出现了约定之外的文件类型')
+    for forbidden in ('tools/verify.py', 'tools/audit.py', 'README.md', 'HANDOFF.md'):
+        if forbidden in names:
+            problems.append(f'指纹范围过宽，扫到了 {forbidden}')
+
+    # 单文件摘要必须只反映内容：同内容两次一致、改一个字节就变
+    probe = ROOT / 'build-profile.json5'
+    if probe.exists():
+        if verify.file_digest(probe) != verify.file_digest(probe):
+            problems.append('同一文件两次摘要不一致')
+        if len(verify.file_digest(probe)) != verify.FINGERPRINT_PREFIX_LEN:
+            problems.append('单文件摘要长度不对')
+
+    # 模拟「内容变了」：把其中一项的摘要改掉，digest 必须跟着变
+    tampered = dict(first['files'])
+    any_name = sorted(tampered)[0]
+    tampered[any_name] = '0' * verify.FINGERPRINT_PREFIX_LEN
+    joined = '\n'.join(f'{n}:{tampered[n]}' for n in sorted(tampered))
+    import hashlib
+    new_digest = hashlib.sha256(joined.encode('utf-8')).hexdigest()[:verify.FINGERPRINT_PREFIX_LEN]
+    if new_digest == first['digest']:
+        problems.append('单文件摘要变化后总 digest 没变（指纹失效）')
+    return problems
+
+
+def check_freshness_end_to_end(tmp):
+    """
+    端到端：在临时副本里跑一次 verify.py 生成记录，
+    然后真的改一个源码文件，断言 audit 判定为 stale；再改回去，断言恢复 fresh。
+    这是「audit 知道 verify 是不是针对当前代码跑的」这条需求的直接证据。
+    """
+    import importlib.util
+    problems = []
+    verify_script = tmp / 'tools' / 'verify.py'
+    audit_script = tmp / 'tools' / 'audit.py'
+    record_path = tmp / 'tools' / '.last-verify.json'
+    target = tmp / 'entry/src/main/ets/utils/SafeUtil.ets'
+
+    r = subprocess.run([PY, str(verify_script)], cwd=str(tmp), capture_output=True,
+                       text=True, encoding='utf-8', errors='replace')
+    if r.returncode != 0 or not record_path.exists():
+        return [f'临时副本里 verify.py 未产出记录（返回码 {r.returncode}）']
+
+    def audit_module():
+        spec = importlib.util.spec_from_file_location('shihua_audit_e2e', str(audit_script))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    audit = audit_module()
+    info = audit.check_freshness()
+    if info['state'] != 'fresh':
+        problems.append(f'刚跑完 verify 时应为 fresh，实际 {info["state"]}')
+
+    original = target.read_text(encoding='utf-8-sig')
+    try:
+        target.write_text(original + '\n// e2e probe\n', encoding='utf-8', newline='\n')
+        audit2 = audit_module()
+        info2 = audit2.check_freshness()
+        if info2['state'] != 'stale':
+            problems.append(f'改过源码后应为 stale，实际 {info2["state"]}')
+        elif not any('SafeUtil.ets' in item for item in info2['changed']):
+            problems.append('stale 时没有指出具体是哪个文件变了')
+        elif not audit2.freshness_warn_lines(info2):
+            problems.append('stale 时没有生成 WARN 段')
+    finally:
+        target.write_text(original, encoding='utf-8', newline='\n')
+
+    audit3 = audit_module()
+    info3 = audit3.check_freshness()
+    if info3['state'] != 'fresh':
+        problems.append(f'改回原内容后应恢复 fresh（说明指纹只看内容），实际 {info3["state"]}')
+    return problems
+
+
+
+def check_freshness_verdicts():
+    """
+    新鲜度判断的正反例：
+      塞假指纹 -> 必须报 stale 且输出里有「已过期」；塞相同指纹 -> 必须是 fresh 且不报警。
+    """
+    audit = load_audit_module()
+    verify = load_verify_module()
+    problems = []
+
+    current = verify.workspace_fingerprint()
+
+    same = {
+        'timestamp': '2026-01-01 00:00:00',
+        'head': 'abcdef0',
+        'fingerprint': {'digest': current['digest'], 'files': current['files']},
+    }
+    fake = {
+        'timestamp': '2026-01-01 00:00:00',
+        'head': 'abcdef0',
+        'fingerprint': {
+            'digest': 'deadbeefdeadbeef',
+            'files': dict(current['files'],
+                          **{sorted(current['files'])[0]: 'deadbeefdeadbeef'}),
+        },
+    }
+
+    cases = [
+        ('相同指纹', same, 'fresh', False),
+        ('假指纹', fake, 'stale', True),
+        ('缺少记录', None, 'missing', True),
+        ('无指纹字段', {'timestamp': 'x', 'head': 'y', 'fingerprint': {}}, 'no-fingerprint', True),
+    ]
+    for title, record, expect_state, expect_warn in cases:
+        info = audit.compare_fingerprints(record, current)
+        if info['state'] != expect_state:
+            problems.append(f'{title} -> 状态为 {info["state"]}，期望 {expect_state}')
+            continue
+        warn = audit.freshness_warn_lines(info)
+        if expect_warn and not warn:
+            problems.append(f'{title} -> 应当报警但没有 WARN 段')
+        if expect_warn and not any('过期' in line or '缺少' in line or '没有源码指纹' in line
+                                   for line in warn):
+            problems.append(f'{title} -> WARN 段没有说清该怎么处理')
+        if not expect_warn and warn:
+            problems.append(f'{title} -> 不应报警却给了 WARN 段')
+    # 假指纹时报文必须明确指出「重跑 verify」，并列出差异文件
+    info = audit.compare_fingerprints(fake, current)
+    text = '\n'.join(audit.freshness_warn_lines(info))
+    if '重跑' not in text or 'verify' not in text:
+        problems.append('过期 WARN 里没有提示重跑 tools/verify.py')
+    if not info['changed']:
+        problems.append('过期时没有列出差异文件（无法定位是哪一步改的）')
+    return problems
+
 
 
 def check_audit_rules():
@@ -141,18 +310,22 @@ def check_audit_rules():
         if hits:
             problems.append(f'风险规则误报：{sample} → {hits[0]}')
 
-    # 受保护文件必须逐个被认出来（改动它们要人工确认）
-    missed = [p for p in audit.PROTECTED
-              if not any(p == key for key in audit.PROTECTED)]
-    # 用一个「修改」状态的条目走一遍匹配分支
-    for path in audit.PROTECTED:
-        entries = [('M', path)]
-        fake = [(s, p) for s, p in entries
-                if any(p == k and s == 'M' for k in audit.PROTECTED)]
-        if not fake:
-            missed.append(path)
+    # 受保护文件清单必须覆盖 HANDOFF 第 2 节点名的那些（少一个就等于少一道护栏）
+    required = (
+        'entry/src/main/ets/utils/AudioManager.ets',
+        'entry/src/main/ets/utils/MediaSessionManager.ets',
+        'entry/src/main/ets/utils/HttpUtil.ets',
+        'entry/src/main/ets/utils/TrackMapper.ets',
+        'entry/src/main/ets/types/common.ets',
+        'entry/src/main/ets/api/ApiService.ets',
+        'entry/src/main/ets/entryability/EntryAbility.ets',
+        'oh-package.json5',
+        'entry/oh-package.json5',
+        'build-profile.json5',
+    )
+    missed = [p for p in required if p not in audit.PROTECTED]
     if missed:
-        problems.append('受保护文件未被识别：' + ', '.join(sorted(set(missed))))
+        problems.append('受保护文件清单缺少：' + ', '.join(missed))
 
     # 噪音路径必须被过滤掉，否则报告会被 .mimosa 快照淹没
     for noise in ('.mimosa/hook-state/x.source', 'tools/audit-logs/20260101-000000.md',
@@ -208,6 +381,31 @@ def main():
         else:
             print(f'[PASS] 审计器风险规则：{len(AUDIT_RULE_BAD)} 个正例全抓、'
                   f'{len(AUDIT_RULE_GOOD)} 个负例全放过')
+
+        # 指纹算法与新鲜度判断
+        fp_problems = check_fingerprint_algorithm()
+        if fp_problems:
+            for p in fp_problems:
+                print('[FAIL] 指纹算法 ' + p)
+            problems.extend(fp_problems)
+        else:
+            print('[PASS] 源码指纹算法：范围固定、可重复、内容变化必然改变 digest')
+
+        fresh_problems = check_freshness_verdicts()
+        if fresh_problems:
+            for p in fresh_problems:
+                print('[FAIL] 新鲜度 ' + p)
+            problems.extend(fresh_problems)
+        else:
+            print('[PASS] 新鲜度判断：相同指纹不报警，假指纹/缺记录/无指纹字段均报警并提示重跑 verify')
+
+        e2e_problems = check_freshness_end_to_end(tmp)
+        if e2e_problems:
+            for p in e2e_problems:
+                print('[FAIL] 新鲜度端到端 ' + p)
+            problems.extend(e2e_problems)
+        else:
+            print('[PASS] 新鲜度端到端：改源码后判定过期并点名文件，改回后恢复一致')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
