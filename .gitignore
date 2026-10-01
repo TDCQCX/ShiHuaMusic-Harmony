@@ -14,3 +14,10 @@
 music-miniprogram/
 music-client/
 .trae/
+
+# 工具产生的中间状态（安全插件 hook 快照、校验结果、审计记录）
+.mimosa/
+tools/.last-verify.json
+tools/audit-logs/
+__pycache__/
+*.pyc

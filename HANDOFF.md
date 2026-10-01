@@ -175,6 +175,45 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read <任务名> --tail 40      # 稍后
 
 **如果内存/SSD 已吃紧**：先等其它进程释放，不要硬起构建。宁可延迟，别把机器打死。
 
+### 3.5 测试基准与审计（每次改动后必跑，已脚本化）
+
+**一条命令跑完四关**（必须后台跑，理由同 3.4）：
+
+```bat
+python C:\Users\TDCQCX\.codex\bin\bg.py run "D:\WXCode\ShiHuaMusic\tools\run-checks.bat" ^
+  --shell cmd --name shihua-checks --cwd D:\WXCode\ShiHuaMusic
+python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80      # 稍后读一次
+```
+
+日志末尾会打印 `SUMMARY  SELFTEST=? VERIFY=? BUILD=? AUDIT=?`。
+
+| 关 | 工具 | 作用 | 判定 |
+| --- | --- | --- | --- |
+| 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 6 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器的风险规则正例全抓、负例全放过 | 必须 `0` |
+| 2/4 | `tools/verify.py --json` | **静态基准校验 17 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径集合、页面不写 URL、仓库卫生 | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
+| 3/4 | hvigorw `assembleHap` | 编译构建 | 必须 `BUILD SUCCESSFUL` + `HVIGOR_EXIT=0` |
+| 4/4 | `tools/audit.py --out` | **改动审计**：改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
+
+单项手动用法：
+
+```bat
+D:\python\python.exe tools\verify.py                 :: 只跑静态校验
+D:\python\python.exe tools\audit.py                  :: 审计工作区改动
+D:\python\python.exe tools\audit.py --staged         :: 审计已暂存改动（提交前）
+D:\python\python.exe tools\audit.py --commit <rev>   :: 审计某次提交
+D:\python\python.exe tools\verify.py --init          :: 重新冻结基线（仅在有意的改动后）
+```
+
+**基线文件 `tools/baseline.json`** 冻结了当前的事实快照（.ets 文件数、20 条路由、
+40 个接口路径、`UrlParams` 字段、组件清单）。有意新增页面/接口后，跑一次 `--init` 更新基线，
+并在提交说明里写清「基线为何变化」。
+
+**为什么要有 1/4 这一关**：校验器最容易退化成「永远 PASS」的摆设。
+`selftest.py` 每次都在临时副本里真破坏一次约束并断言被抓出，确保第 2 关的结果可信。
+
+**这四关都通过也不等于功能正确**：静态校验覆盖不到播放行为、网络时序与 UI 观感，
+第 11.2 节列的那些仍然必须真机确认。
+
 ---
 
 ## 4. 代码地图与约定
@@ -650,8 +689,10 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 
 ### 10.1 什么算「做完」
 
-1. **构建通过**：`hvigorw assembleHap` → `BUILD SUCCESSFUL`，0 error。
-   除既有的未配置签名告警外，**不引入新告警**。
+1. **四关全过**：`tools/run-checks.bat`（后台跑）→ 末尾
+   `SUMMARY  SELFTEST=0  VERIFY=0  BUILD=0  AUDIT=?`。
+   `SELFTEST` / `VERIFY` / `BUILD` 必须为 `0`；`AUDIT=1` 时逐条人工确认命中项。
+   见 3.5。
 2. **约束未破**：第 2 节逐条自查。
 3. **接口未变**：没有动任何既有路径、字段名、返回结构。
 4. **能说清风险**：交付时明确「改了哪些文件 / 怎么验收的 / 有什么未解决风险」。
@@ -663,7 +704,9 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
   `fix: 播放历史上报改挂轨道变化事件，覆盖全部切歌路径`）。
 - **多行 message 用文件**：写 UTF-8 文件 → `git commit -F <文件>`（避免 BOM，见 7.7.5）。
 - 标题之外，正文建议分段：**问题 / 改法 / 约束 / 验证**。这是本仓库近期的既有风格。
-- 提交前 `git status`，确认没有把 `local.properties`、`oh_modules/` 等带进去。
+  其中「验证」一行直接抄 `run-checks.bat` 的 `SUMMARY` 四个退出码，可回溯。
+- 提交前 `git status`，确认没有把 `local.properties`、`oh_modules/` 等带进去；
+  再跑一次 `tools/audit.py --staged`，看有没有受保护文件被顺手改掉。
 
 ### 10.3 建议的验证清单（按改动类型挑）
 
@@ -684,8 +727,9 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 
 本文基线：
 
-- 提交：`13d2c87`
-- 标题：`fix: 播放历史上报改挂轨道变化事件，覆盖全部切歌路径`
+- 提交：`1ff1f42`（新增本文那次提交）
+- 标题：`docs: 新增 HANDOFF.md 交接文档（面向接手本仓库的智能体）`
+- 文档自身最近一次修订：加入 3.5「测试基准与审计」一节（`tools/` 四关流程）
 
 **若你看的代码与本文描述不一致，以代码为准，并顺手更新本文。**
 仓库仍在演进（历史提交可见从「初始化项目」到「播放历史/我的评论」的多轮迭代），
@@ -710,14 +754,21 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 - 接口路径与请求方法与后端 Controller 一致。
 - `notifyTrack` 的 3 个触发点位置。
 - 归约后的代码统计（文件数、动效计数、持久化键清单等）。
+- **`tools/verify.py` 的 17 项检查对当前工作区全部通过**，
+  且 `tools/selftest.py` 证明这些检查在约束被破坏时确实会失败（见 3.5）。
 
 ### 11.3 维护指引
 
 - 本文档与其他文档的关系：
   - `README.md` —— 面向使用者的功能说明与构建入门（保持准确）。
   - `HANDOFF.md`（本文件）—— 面向接手者的心智模型、约束与踩坑。
+  - `tools/` —— **可执行的约束**：`verify.py`（静态基准校验）、
+    `audit.py`（改动审计）、`selftest.py`（校验器自测）、
+    `run-checks.bat`（四关一键）、`baseline.json`（事实快照）。
   - `MIGRATION_PLAN.md` / `PROJECT_OVERVIEW.md` —— **历史归档，已标注过期**，
     只在追溯移植过程时参考，禁止据此改代码。
+- **新增/修改一个约束时，同步改 `tools/verify.py`**：约束只写在文档里会被忽略，
+  写成检查项才会在每次改动时被真正拦住。改完跑 `tools/selftest.py` 确认新检查有效。
 - 每次「修复了一类会重犯的坑」时，请把结论加进第 7 节（放在合适的序号里），
   并在 11.1 更新基准提交。
 - 不要删除第 2 节的约束条目来「简化文档」——它们是给下一个 AI 的护栏。
@@ -733,6 +784,9 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 3. **落盘计划 + 建目标**（见 7.7.7），然后才开始改代码。
 4. **定位层次**：网络改 `api/ApiService.ets`；类型改 `types/common.ets`；
    基础设施改 `utils/`；界面改 `pages/` 或 `components/`。
-5. **改完立刻构建**（后台 `bg.py`，见 3.4）。**不要**指望有自动化测试兜底。
-6. **提交**：`feat/fix/docs/refactor` + 中文描述，正文写清「问题/改法/约束/验证」。
+5. **改完立刻跑 `tools/run-checks.bat`**（后台 `bg.py`，见 3.4 / 3.5）：
+   它会依次做「校验器自测 → 静态基准校验 → 构建 → 改动审计」，一条命令覆盖
+   「每次修改都要跑一遍测试」与「跑完审计本次改动」两件事。
+6. **提交**：`feat/fix/docs/refactor` + 中文描述，正文写清「问题/改法/约束/验证」，
+   「验证」直接抄 `SUMMARY` 的四个退出码。
 7. **交付说明区分静态验证与需真机验证**——这是本仓库的既有习惯，请延续。

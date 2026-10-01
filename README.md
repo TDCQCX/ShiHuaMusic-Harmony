@@ -9,6 +9,10 @@
 
 > **接手开发 / 交接**：请先读 [`HANDOFF.md`](HANDOFF.md) —— 其中包含硬约束（哪些不能动）、代码地图与关键 API、构建与验证链路、以及一份「踩坑清单」（含静默失效类陷阱）。
 
+> **改完代码怎么验**：跑 `tools\run-checks.bat`（后台，见 HANDOFF 3.5），它会依次完成
+> 「校验器自测 → 静态基准校验（17 项约束）→ 构建 → 本次改动审计」，
+> 末尾打印 `SUMMARY  SELFTEST=? VERIFY=? BUILD=? AUDIT=?`。四关都过才算做完。
+
 ## 功能特性
 
 ### 发现与内容
@@ -82,6 +86,10 @@ ShiHuaMusic/
 └── hvigorfile.ts
 ```
 
+仓库根的 `tools/` 是**验证工具链**（不属于应用运行时代码，不参与打包）：
+`run-checks.bat`（四关一键）、`verify.py`（静态基准校验）、`audit.py`（改动审计）、
+`selftest.py`（校验器自测）、`baseline.json`（事实快照基线）、`build.bat`。
+
 ## 环境要求
 
 - DevEco Studio 6.0+
@@ -100,6 +108,28 @@ ShiHuaMusic/
 ```bash
 hvigorw assembleHap --mode module -p product=default --no-daemon
 ```
+
+## 改动后的验证（测试基准 + 审计）
+
+`tools/` 下有一套脚本化的验证流程，**每次改动后都要跑**：
+
+| 脚本 | 作用 |
+| --- | --- |
+| `tools/run-checks.bat` | 一键四关：校验器自测 → 静态基准校验 → 构建 → 改动审计 |
+| `tools/verify.py` | 静态检查 17 项既有约束（路由一致性、接口路径集合、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、换色与动效冲突等） |
+| `tools/audit.py` | 对「本次改动」做定向审计，输出受保护文件命中与踩坑风险行，报告落盘 `tools/audit-logs/` |
+| `tools/selftest.py` | 校验器自测：确认上述检查在约束被破坏时确实会失败 |
+| `tools/baseline.json` | 事实快照基线（文件数、路由、接口路径等） |
+
+```bat
+python C:\Users\TDCQCX\.codex\bin\bg.py run "D:\WXCode\ShiHuaMusic\tools\run-checks.bat" ^
+  --shell cmd --name shihua-checks --cwd D:\WXCode\ShiHuaMusic
+python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80
+```
+
+判定：末尾 `SUMMARY  SELFTEST=0  VERIFY=0  BUILD=0  AUDIT=?`；
+前三项必须为 `0`，`AUDIT=1` 表示命中受保护文件或已知风险模式，需逐条人工确认。
+细节见 [`HANDOFF.md`](HANDOFF.md) 第 3.5 节。
 
 ## 后端配置
 
