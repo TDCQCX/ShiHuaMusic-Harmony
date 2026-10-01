@@ -1,8 +1,9 @@
 {
-  "ets_file_count": 48,
+  "ets_file_count": 55,
   "entry_pages": [
     "pages/Artist/ArtistDetailPage",
     "pages/Artist/ArtistListPage",
+    "pages/Download/DownloadPage",
     "pages/Login/LoginPage",
     "pages/MainTabs/MainTabs",
     "pages/MyComments/MyCommentsPage",
@@ -25,6 +26,7 @@
   "routes": [
     "pages/Artist/ArtistDetailPage",
     "pages/Artist/ArtistListPage",
+    "pages/Download/DownloadPage",
     "pages/Login/LoginPage",
     "pages/MainTabs/MainTabs",
     "pages/MyComments/MyCommentsPage",
@@ -122,6 +124,7 @@
     "entry/src/main/ets/components/common/ErrorView.ets",
     "entry/src/main/ets/components/common/LoadingView.ets",
     "entry/src/main/ets/components/common/NavBar.ets",
+    "entry/src/main/ets/components/common/OfflineBanner.ets",
     "entry/src/main/ets/components/common/SectionHeader.ets"
   ],
   "sdk_version": "6.0.0(20)"

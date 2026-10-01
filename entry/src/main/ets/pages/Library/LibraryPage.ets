@@ -70,8 +70,16 @@ export struct LibraryPage {
     this.currentTrackId = track.id;
   };
 
+  /** 无网横幅「重试」：只响应本 Tab（索引 1）的请求 */
+  private reloadListener: (index: number) => void = (index: number) => {
+    if (index === 1) {
+      this.loadSongs(true);
+    }
+  };
+
   aboutToAppear(): void {
     this.audioManager.onTrackChange(this.trackListener);
+    TabManager.onReloadRequest(this.reloadListener);
     const current: TrackModel | null = this.audioManager.getCurrentTrack();
     if (current !== null) {
       this.currentTrackId = current.id;
@@ -82,6 +90,7 @@ export struct LibraryPage {
 
   aboutToDisappear(): void {
     this.audioManager.offTrackChange(this.trackListener);
+    TabManager.offReloadRequest(this.reloadListener);
   }
 
   private hasFilter(): boolean {

@@ -29,6 +29,8 @@ export struct BottomPlayer {
   @State trackList: TrackModel[] = [];
   @State currentIndex: number = -1;
   @State playMode: PlayMode = PlayMode.ORDER;
+  /** 播放队列正在滚动/拖动排序（用于提示文案切换） */
+  @State reordering: boolean = false;
 
   private audioManager: AudioManager = AudioManager.getInstance();
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
@@ -374,6 +376,13 @@ export struct BottomPlayer {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
+        if (this.trackList.length > 1) {
+          Text(this.reordering ? '拖动排序中，松手后可继续滑动' : '长按列表项可拖动调整顺序')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .width('100%')
+            .padding({ left: ThemeUtil.getSpacing('lg'), bottom: ThemeUtil.getSpacing('sm') })
+        }
         List() {
           ForEach(this.trackList, (track: TrackModel, index: number) => {
             ListItem() {
@@ -411,6 +420,12 @@ export struct BottomPlayer {
                 .alignItems(HorizontalAlign.Start)
                 .margin({ left: ThemeUtil.getSpacing('sm') })
 
+                SymbolGlyph($r('sys.symbol.line_3_horizontal'))
+                  .fontSize(16)
+                  .fontColor([ThemeUtil.getColor('textHint')])
+                  .opacity(0.6)
+                  .padding(6)
+
                 Image($r('app.media.close'))
                   .width(16)
                   .height(16)
@@ -427,10 +442,21 @@ export struct BottomPlayer {
               .clickEffect({ level: ClickEffectLevel.LIGHT })
             }
           }, (track: TrackModel) => track.id)
+          // 长按可拖动排序：onMove 只负责把 from/to 交给内核，
+          // 队列与下标由 AudioManager.moveTrack 统一维护（播放中的曲目会跟随移动）
+          .onMove((from: number, to: number) => {
+            this.audioManager.moveTrack(from, to);
+          })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+        .onScrollStart(() => {
+          this.reordering = true;
+        })
+        .onScrollStop(() => {
+          this.reordering = false;
+        })
       }
     }
     .width('100%')

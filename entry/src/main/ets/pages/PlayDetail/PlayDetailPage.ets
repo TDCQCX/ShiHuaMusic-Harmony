@@ -11,6 +11,8 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { FormatUtil } from '../../utils/FormatUtil';
+import { ImageSaver } from '../../utils/ImageSaver';
+import { LyricShareCard } from '../../utils/LyricShareCard';
 import { LrcLine, PlayMode, SongLyric, TrackModel } from '../../types/common';
 import { LrcParser } from '../../utils/LrcParser';
 import { NavBar } from '../../components/common/NavBar';
@@ -50,6 +52,14 @@ struct PlayDetailPage {
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
   private rotateTimer: number = -1;
   private spectrumTimer: number = -1;
+  /** 单击 / 双击判定窗口（毫秒）：落在此窗口内的第二次点击视为双击暂停 */
+  private static readonly DOUBLE_TAP_WINDOW: number = 260;
+  /** 下拉收起阈值（像素）：拖动位移超过该值松手即返回上一页 */
+  private static readonly PULL_DOWN_CLOSE_THRESHOLD: number = 48;
+  /** 下拉拖动时的整页位移（视觉反馈） */
+  @State pageDragOffset: number = 0;
+  private discTapTimer: number = -1;
+  private pageTouchStartY: number = -1;
 
   private playListener: (isPlaying: boolean) => void = (isPlaying: boolean) => {
     this.isPlaying = isPlaying;
@@ -115,6 +125,7 @@ struct PlayDetailPage {
     this.audioManager.offPlayMode(this.modeListener);
     this.stopRotation();
     this.stopSpectrum();
+    this.clearDiscTapTimer();
   }
 
   /**
@@ -174,6 +185,100 @@ struct PlayDetailPage {
         this.lyricScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
       }
     }
+  }
+
+  /**
+   * 唱片手势：单击切歌词 / 唱片，双击暂停。
+   *
+   * 单击与双击必须区分：系统没有原生双击回调，用 260ms 延迟判定 ——
+   * 落在窗口内的第二次点击视为双击，取消已排定的单击动作。
+   * 260ms 接近系统双击间隔阈值，单击不会显得迟钝，双击也能稳定识别。
+   */
+  private handleDiscTap(): void {
+    if (this.discTapTimer !== -1) {
+      clearTimeout(this.discTapTimer);
+      this.discTapTimer = -1;
+      this.audioManager.togglePlayPause();
+      return;
+    }
+    this.discTapTimer = setTimeout(() => {
+      this.discTapTimer = -1;
+      this.toggleLyricView();
+    }, PlayDetailPage.DOUBLE_TAP_WINDOW);
+  }
+
+  private clearDiscTapTimer(): void {
+    if (this.discTapTimer !== -1) {
+      clearTimeout(this.discTapTimer);
+      this.discTapTimer = -1;
+    }
+  }
+
+  /** 长按封面：保存当前封面到图库 */
+  private async saveCover(): Promise<void> {
+    const track: TrackModel | null = this.currentTrack;
+    if (track === null) {
+      return;
+    }
+    if (!SafeUtil.hasText(track.cover)) {
+      this.toast('这首歌没有可保存的封面');
+      return;
+    }
+    this.toast('正在保存封面…');
+    const saved: boolean = await ImageSaver.saveUrlToGallery(track.cover, track.title + ' 封面');
+    this.toast(saved ? '封面已保存到图库' : '保存失败，请检查相册权限');
+  }
+
+  /**
+   * 下拉收起播放页（唱片视图下生效）。
+   *
+   * 只在唱片视图响应：歌词视图内部是可滚动列表，抢手势会破坏歌词滚动。
+   * 拖动期间给整页一个小幅位移作为反馈，松手超过阈值即返回。
+   */
+  private handlePageTouch(event: TouchEvent): void {
+    if (this.showLyric) {
+      return;
+    }
+    if (event.type === TouchType.Down) {
+      this.pageTouchStartY = event.touches[0].y;
+    } else if (event.type === TouchType.Move && this.pageTouchStartY >= 0) {
+      const dy: number = event.touches[0].y - this.pageTouchStartY;
+      this.pageDragOffset = dy > 0 ? Math.min(dy * 0.4, 90) : 0;
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      const dragged: number = this.pageDragOffset;
+      this.pageTouchStartY = -1;
+      this.pageDragOffset = 0;
+      if (dragged >= PlayDetailPage.PULL_DOWN_CLOSE_THRESHOLD) {
+        NavUtil.back();
+      }
+    }
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 生成歌词分享图并保存到图库。
+   * 取当前高亮行；无同步歌词时退化为提示语，保证分享图里不出现空白。
+   */
+  private async shareLyric(): Promise<void> {
+    const track: TrackModel | null = this.currentTrack;
+    if (track === null) {
+      return;
+    }
+    let lyricText: string = '';
+    if (this.currentLyricIndex >= 0 && this.currentLyricIndex < this.lyricLines.length) {
+      lyricText = this.lyricLines[this.currentLyricIndex].text;
+    }
+    this.toast('正在生成分享图…');
+    const saved: boolean = await LyricShareCard.shareToGallery(
+      track.cover, track.title, track.artist, lyricText);
+    this.toast(saved ? '分享图已保存到图库' : '生成分享图失败，请稍后重试');
   }
 
   private startRotation(): void {
@@ -295,12 +400,16 @@ struct PlayDetailPage {
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
+        // 下拉收起只挂在「唱片区」：底部控制区含有 Slider，
+        // 若把手势挂在整页上，拖动进度条时会被误判为下拉而返回。
+        .onTouch((event: TouchEvent) => this.handlePageTouch(event))
 
         this.buildControls()
       }
     }
     .width('100%')
     .height('100%')
+    .translate({ y: this.pageDragOffset })
     .linearGradient({
       angle: 180,
       colors: [[ThemeUtil.getColor('background'), 0], [ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.10), 1]]
@@ -372,7 +481,8 @@ struct PlayDetailPage {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
-    .onClick(() => this.toggleLyricView())
+    .onClick(() => this.handleDiscTap())
+    .gesture(LongPressGesture().onAction(() => this.saveCover()))
     .clickEffect({ level: ClickEffectLevel.LIGHT })
     .transition(TransitionEffect.OPACITY.animation({ duration: Motion.FAST, curve: Curve.EaseIn }))
   }
@@ -394,6 +504,19 @@ struct PlayDetailPage {
           .fontColor(ThemeUtil.getColor('textPrimary'))
         Blank()
         Row({ space: 4 }) {
+          Image($r('app.media.share'))
+            .width(14)
+            .height(14)
+            .opacity(0.7)
+          Text('分享歌词')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textSecondary'))
+        }
+        .padding({ left: ThemeUtil.getSpacing('sm'), right: ThemeUtil.getSpacing('sm') })
+        .onClick(() => this.shareLyric())
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
+
+        Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.music_note_list'))
             .fontSize(13)
             .fontColor([ThemeUtil.getColor('textSecondary')])
@@ -401,6 +524,7 @@ struct PlayDetailPage {
             .fontSize(ThemeUtil.getFontSize('xs'))
             .fontColor(ThemeUtil.getColor('textSecondary'))
         }
+        .margin({ left: ThemeUtil.getSpacing('sm') })
         .onClick(() => this.toggleLyricView())
         .clickEffect({ level: ClickEffectLevel.LIGHT })
       }

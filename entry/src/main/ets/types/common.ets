@@ -204,6 +204,12 @@ export interface TrackModel {
   url: string;
   duration: number;
   likeStatus: number;
+  /**
+   * 已下载曲目的本地沙箱地址（`file://` 前缀）。
+   * 由 AudioManager.resolveTrackUrl 在播放前按已下载清单填充；
+   * 存在时优先于 url 使用，实现真离线播放。不参与后端字段映射。
+   */
+  offlinePath?: string;
 }
 
 // ========== 请求体 ==========

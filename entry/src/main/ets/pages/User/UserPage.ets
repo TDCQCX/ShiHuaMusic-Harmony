@@ -51,8 +51,16 @@ export struct UserPage {
     }
   };
 
+  /** 无网横幅「重试」：只响应本 Tab（索引 2）的请求 */
+  private reloadListener: (index: number) => void = (index: number) => {
+    if (index === 2) {
+      this.refreshUser();
+    }
+  };
+
   aboutToAppear(): void {
     TabManager.onTabChange(this.tabListener);
+    TabManager.onReloadRequest(this.reloadListener);
     this.currentTheme = ThemeUtil.getCurrentTheme();
     this.refreshUser();
   }
@@ -60,6 +68,7 @@ export struct UserPage {
   aboutToDisappear(): void {
     this.clearDialogTimer();
     TabManager.offTabChange(this.tabListener);
+    TabManager.offReloadRequest(this.reloadListener);
   }
 
   private async refreshUser(): Promise<void> {
@@ -344,6 +353,8 @@ export struct UserPage {
           this.menuEntry($r('app.media.playlist'), '我的歌单', () => this.requireLogin(() => NavUtil.push('pages/MyPlaylists/MyPlaylistsPage')))
           this.divider()
           this.menuEntry($r('app.media.like'), '我的喜欢', () => this.requireLogin(() => NavUtil.push('pages/MyFavorites/MyFavoritesPage')))
+          this.divider()
+          this.menuEntry($r('app.media.download'), '我的下载', () => NavUtil.push('pages/Download/DownloadPage'))
           this.divider()
           this.menuEntry($r('app.media.comment'), '我的评论', () => this.requireLogin(() => NavUtil.push('pages/MyComments/MyCommentsPage')))
         } else {

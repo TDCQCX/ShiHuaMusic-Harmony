@@ -51,17 +51,17 @@
 ### 1.3 规模（实测）
 
 ```
-entry/src/main/ets/ 下共 48 个 .ets 文件
+entry/src/main/ets/ 下共 55 个 .ets 文件
   api/            1      接口封装（唯一出口）
   types/          1      全部数据模型
-  utils/         14      基础设施（播放器、网络、主题、存储…）
-  components/     7      BottomPlayer / SongRow / 通用视图
-  pages/         23      20 个路由页 + 3 个 TabContent 子页
+  utils/         19      基础设施（播放器、网络、主题、存储、设备/网络监听、下载、图片…）
+  components/     8      BottomPlayer / SongRow / OfflineBanner / 通用视图
+  pages/         24      21 个路由页 + 3 个 TabContent 子页
   entryability/   1      UIAbility 入口
   entrybackupability/ 1  备份扩展
 ```
 
-页面与路由：`main_pages.json` 注册 **20 条路由**，与 20 个带 `@Entry` 的页面**一一对应，
+页面与路由：`main_pages.json` 注册 **21 条路由**，与 21 个带 `@Entry` 的页面**一一对应，
 无孤儿、无漏注册**（改页面后请保持这一点）。
 
 `pages/Index`、`pages/Library`、`pages/User` 三个文件**没有 `@Entry`**，
@@ -204,9 +204,10 @@ D:\python\python.exe tools\audit.py --commit <rev>   :: 审计某次提交
 D:\python\python.exe tools\verify.py --init          :: 重新冻结基线（仅在有意的改动后）
 ```
 
-**基线文件 `tools/baseline.json`** 冻结了当前的事实快照（.ets 文件数、20 条路由、
-40 个接口路径、`UrlParams` 字段、组件清单）。有意新增页面/接口后，跑一次 `--init` 更新基线，
+**基线文件 `tools/baseline.json`** 冻结了当前的事实快照（.ets 文件数、路由数、
+接口路径、`UrlParams` 字段、组件清单）。有意新增页面/接口后，跑一次 `--init` 更新基线，
 并在提交说明里写清「基线为何变化」。
+（最近一次因新增 `pages/Download/DownloadPage` 而更新：48 → 55 个文件、20 → 21 条路由。）
 
 **源码指纹与新鲜度（分开跑时最容易踩）**：
 `verify.py` 除检查结果外还会写一份**工作区源码指纹**到 `tools/.last-verify.json` ——
@@ -264,11 +265,16 @@ pages/                    ← 路由页（@Entry）与 Tab 子页
 | `SafeUtil.ets` | **判空**（后端多个字段可 null，ArkTS 对 null 调 `.length` 会直接崩） | `text()` `hasText()` `image(url, fallback)` |
 | `NavUtil.ets` | 路由跳转 | `push(url, params)` `replace` `back` `getParams` |
 | `AppContext.ets` | UIAbilityContext / UIContext 全局持有 | `init` `setUIContext` `getContext` `getUIContext` |
-| `TabManager.ets` | 底部 Tab 索引广播（`AppStorage: mainTabIndex`） | `setTab` `onTabChange` `offTabChange` |
+| `TabManager.ets` | 底部 Tab 索引广播（`AppStorage: mainTabIndex`）+ 重载请求广播 | `setTab` `onTabChange` `offTabChange` `requestReload` `onReloadRequest` |
 | `TrackMapper.ets` | `Song` / `PlayHistory` → 播放器 `TrackModel` | `fromSong(s)` `fromSongs` `fromPlayHistory` `fromPlayHistories` |
 | `FormatUtil.ets` | 时间/数字格式化 | `formatDuration(秒)` `formatTime(毫秒)` **`parseDateTime` / `formatDateTimeText`** |
 | `LrcParser.ets` | LRC 歌词解析 | `parse` `findIndex(lines, positionMs)` `isSynced` |
 | `SongUtil.ets` | 列表收藏态工具（写回新数组，修 @Prop 不刷新） | `toggleLike` `applyLike` `removeById` |
+| `AudioDeviceWatcher.ets` | **音频输出设备监听**（耳机插拔）。拔出即暂停，插入只提示不自动播放 | `start` `stop`。API 签名与行为见该文件头注释 |
+| `DownloadManager.ets` | **已下载歌曲清单**（真离线）。沙箱 `filesDir/songs`，清单存 `downloaded_songs` | `initialize` `download` `remove` `clearAll` `getLocalPath` `isDownloaded` `formatSize` |
+| `NetworkWatcher.ets` | **网络状态监听**，状态写 `AppStorage: networkOffline` | `start` `stop` `isOffline`（配合 `OfflineBanner` 组件） |
+| `ImageSaver.ets` | 图片存图库（系统确认框，**无需相册写权限**） | `cacheImage` `saveLocalImageToGallery` `saveUrlToGallery` `removeTemp` |
+| `LyricShareCard.ets` | **歌词分享图**：OffscreenCanvas 绘制 → JPEG → 图库 | `shareToGallery(cover, title, artist, lyricText)` |
 
 ### 4.3 AudioManager（最需要小心的一块）
 
@@ -281,7 +287,25 @@ onTrackChange / offTrackChange(track, index)                当前曲目变化
 onState / offState            (PlayerState)                 状态机
 onPlayMode / offPlayMode      (PlayMode)                    循环模式
 onTrackList / offTrackList    (tracks, index)               队列变化
+onError / offError            (message: string)             播放失败（界面据此提示）
 ```
+
+**新增的队列能力**（都不改状态机，只操作队列数据）：
+
+| 方法 | 用途 |
+| --- | --- |
+| `insertNext(track)` | 「下一首播放」：插到当前之后，**不打断正在播放的歌**；已在队列中会先摘除再插入 |
+| `moveTrack(from, to)` | 播放队列拖动排序；正在播放的曲目下标会跟随移动 |
+
+**播放失败自动跳过**：`scheduleAutoSkip()` 累计连续失败，
+达到 `MAX_CONSECUTIVE_FAILURES = 2` 自动 `next()`。
+`notifyTrack` 成功播放处会清零计数；同一次失败按 `playToken` 折叠，不会重复计数。
+（阈值 2 的理由：单次失败可能只是网络抖动；队列只有 1 首时不跳过，只提示。）
+
+**离线优先**：`resolveTrackUrl()` 会先查 `DownloadManager.getLocalPath(id)`，
+命中则把 `track.offlinePath` 设为 `file://` + 沙箱路径；
+`playbackUrl(track)` 决定实际用本地文件还是网络地址。
+这是 `TrackModel.offlinePath` 这个**可选字段**的唯一写入点。
 
 **`notifyTrack` 只有 3 个触发点**（改与轨道相关的逻辑必须知道这个）：
 
@@ -310,6 +334,10 @@ onTrackList / offTrackList    (tracks, index)               队列变化
 - 单例，**构造函数里注册 `AudioManager.onTrackChange`**（`registerTrackListener`，
   用 `trackListenerRegistered` 保证只注册一次）。
 - `initialize()` 由 `EntryAbility` 在加载首屏**之前**调用 → 因此监听先于任何播放建立。
+  它同时初始化三件与生命周期一致的基础设施：
+  `DownloadManager.initialize()`（已下载清单）、
+  `AudioDeviceWatcher.start()`（耳机插拔）、`NetworkWatcher.start()`（无网标记）。
+  对应的 `stop()` 在 `EntryAbility.onDestroy()` 里成对调用。
 - 播放历史是「**本地缓存 + 云端同步**」：本地缓存键 `recent_history`（上限 100 条），
   登录后拉云端覆盖本地，未登录/失败静默回退本地。
 - `addRecentPlay(track)` 现在**只写本地**；云端上报挂在轨道变化监听上
@@ -452,9 +480,11 @@ Text(this.themeVersion.toString())      // 隐藏节点
 | `audio_play_mode` | AudioManager | 循环模式 |
 | `audio_track_list` | AudioManager | 播放队列（`TrackModel[]`） |
 | `audio_current_index` | AudioManager | 当前下标 |
+| `downloaded_songs` | DownloadManager | 已下载歌曲清单（`DownloadedSong[]`），沙箱文件在 `filesDir/songs` |
 
 **AppStorage 键**：`themeVersion`（主题版本，见 5.2）、
-`mainTabIndex`（TabManager）、`unauthorizedTick`（401，见 5.3）。
+`mainTabIndex`（TabManager）、`unauthorizedTick`（401，见 5.3）、
+`networkOffline`（NetworkWatcher，无网标记，`OfflineBanner` 与页面据此提示）。
 
 > 注意：`search_history` 的键名常量定义在 `SearchPage.ets` **文件顶部**
 > （`const HISTORY_KEY = 'search_history'`），不在 utils 里。
@@ -636,6 +666,64 @@ path.write_text(text, encoding="utf-8", newline="\n")   # newline 固定 LF
 它已处理：
 null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-Type 兜底）。
 
+### 戊类 · 本轮新增能力的环境坑（新增，务必先读再改）
+
+#### 7.9.1 `sys.symbol.*` 的图标名不是随便猜的 —— 写错直接编译失败
+
+`SymbolGlyph($r('sys.symbol.xxx'))` 里的名字必须在系统符号表里存在，
+否则报 `Unknown resource name 'xxx'`（**编译期报错，不是运行时**）。
+
+已实测可用（本仓库用过的）：
+
+```
+backward_fill  checkmark_circle  chevron_left  exclamationmark_circle  fast_forward
+heart  heart_fill  line_3_horizontal  music_note_list  pause_circle_fill
+play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
+```
+
+**`square_and_arrow_up` 不存在**（曾按网上示例写过，编译直接失败）。
+需要分享类图标时用项目自带的 `$r('app.media.share')`（`Image` 组件），
+或先在符号表里查证再写。
+
+#### 7.9.2 权限告警可能来自**增量构建缓存**里的旧权限列表
+
+给 `module.json5` 新增权限后，若仍报
+`To use this API, you need to apply for the permissions: ohos.permission.XXX`，
+先确认不是缓存问题：删掉 `.hvigor/cache` 与 `entry/build` 后重新构建。
+（本轮实测：`GET_NETWORK_INFO` 已写入 `module.json5` 与产物 `ark_module.json`，
+但增量构建仍报旧列表；干净重建后告警消失。）
+
+#### 7.9.3 新权限要判断是 `system_grant` 还是 `user_grant`
+
+`ohos.permission.GET_NETWORK_INFO` 是 **`system_grant` + `availableLevel: normal`**，
+只需在 `module.json5` 声明即可，不弹授权框。
+判定方法：在 SDK 的
+`sdk/default/openharmony/previewer/common/resources/module.json` 里查该权限的
+`grantMode` / `availableLevel`（本仓库构建环境实测路径）。
+
+#### 7.9.4 保存图片到图库：用 `showAssetsCreationDialog`，不要申请相册写权限
+
+`photoAccessHelper.showAssetsCreationDialog(srcFileUris, configs)` 会弹系统确认框，
+**不需要 `ohos.permission.WRITE_IMAGEVIDEO`**，用户确认后系统落盘。
+流程：下载/绘制出图片 → 写沙箱临时文件 → 交对话框 → 删临时文件（见 `ImageSaver.ets`）。
+
+#### 7.9.5 `ImagePacker.packing()` 已废弃，用 `packToData()`
+
+编译会报 `'packing' has been deprecated`。
+签名：`packToData(source: PixelMap, options: PackingOption): Promise<ArrayBuffer>`。
+
+#### 7.9.6 离屏画布上 `ctx.roundRect()` 会触发「函数可能抛出异常」告警
+
+本仓库用 `ArcTo/Arc` 手工拼圆角矩形替代（`LyricShareCard.roundedRect()`），
+既不产生告警，也不依赖不同 API 版本对 `radii` 参数的支持差异。
+
+#### 7.9.7 大改动前后做一次**干净构建**，不要只信增量构建
+
+增量构建会复用旧配置（如权限列表）并跳过未受影响的任务，
+容易把「其实是旧的」当成本次结果。
+本轮的做法：`rm -rf .hvigor/cache entry/build` 后跑 `tools/build.bat`，
+确认 0 error 0 ArkTS 告警。
+
 ---
 
 ## 8. API 速查（全部经代码核对）
@@ -687,6 +775,25 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
   未登录调用会 401，接入前必须先判登录态。
 - `getPlayHistoryCount()`、`getAllStyles()`、`getStylesBySong()`：
   已封装但页面未使用（风格字典可用于筛选下拉）。
+
+**本轮未接入的新端点（后端已有、契约未冻结，故意不接）**：
+
+本地 `music-server` 源码里已经出现这些端点，但 `CONTRACT-FROZEN.md` 尚未交付，
+所以**客户端一个都没接**（`ApiService` 仍是 40 个路径，`verify.py` 的 A1 可证）：
+
+| 端点 | 用途 | 状态 |
+| --- | --- | --- |
+| `/song/getHotSongs`、`/song/getNewSongs`、`/song/getPlayRank` | 真榜单 | 未接入 |
+| `/song/getRandomSongs`、`/song/getSimilarSongs/{id}` | 随机/相似 | 未接入 |
+| `/song/reportPlay`（匿名）、`/song/getSongsByIds` | 匿名上报、批量取歌 | 未接入 |
+| `/song/getSpectrum/{id}` | 真实频谱（24 段） | 未接入 |
+| `/search/getHotKeywords`、`/search/globalSearch` | 热门搜索词、全局搜索 | 未接入 |
+| `/album/*`、`/style/*`、`/genre/*` 系列 | 专辑/风格维度 | 未接入 |
+| `/comment/getCommentReplies/{id}`、回复相关 | 评论父子结构（**破坏性变更**） | 未接入 |
+| `/user/getListenRank`、收藏到歌单等 | 听歌排行、用户歌单 | 未接入 |
+
+**接入前必须先确认契约**（字段名 / duration 口径 / 上报阈值 / `items` 是否可 null），
+并按第 3.7 节与 7.1 节同步 `UrlParams` 与 `buildFullUrl` 白名单。
 
 **HTTP 方法注意**：鸿蒙 `@ohos.net.http` 的 `RequestMethod` **不含 PATCH**，
 因此 `HttpUtil` 把 PATCH 走 `@kit.RemoteCommunicationKit`（rcp）发送。
@@ -747,9 +854,29 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 
 本文基线：
 
-- 提交：`1ff1f42`（新增本文那次提交）
-- 标题：`docs: 新增 HANDOFF.md 交接文档（面向接手本仓库的智能体）`
-- 文档自身最近一次修订：加入 3.5「测试基准与审计」一节（`tools/` 四关流程）
+- 提交：`06dc0bd`（`fix: 审计补源码指纹新鲜度校验` 之后）
+- 文档最近一次修订：加入第 4/5/6 节的离线与设备监听说明、
+  第 7.9 节「本轮新增能力的环境坑」、第 8 节待接通接口状态
+
+**本轮（2026-10-02，增量批次 1 纯前端部分）已落地的能力**：
+
+| 能力 | 落点 |
+| --- | --- |
+| 耳机插入提示 / 拔出即暂停 | `utils/AudioDeviceWatcher.ets` |
+| 播放失败连续 2 次自动跳过 | `AudioManager.scheduleAutoSkip()` |
+| 播放队列拖动排序 | `AudioManager.moveTrack()` + `BottomPlayer` 的 `ForEach.onMove` |
+| 下一首播放 | `AudioManager.insertNext()` + `SongRow` 长按菜单 |
+| 下载（真离线） | `utils/DownloadManager.ets` + `pages/Download/DownloadPage.ets` |
+| 无网提示与重试 | `utils/NetworkWatcher.ets` + `components/common/OfflineBanner.ets` |
+| 唱片手势（双击暂停 / 长按存封面 / 下拉收起） | `pages/PlayDetail/PlayDetailPage.ets` |
+| 歌词分享图 | `utils/LyricShareCard.ets` + `utils/ImageSaver.ets` |
+| 搜索历史删除单条 | `pages/Search/SearchPage.ets` |
+
+**明确未做（等后端契约）**：`CONTRACT-FROZEN.md` 在后端仓库**尚不存在**，
+因此增量批次 2 的全部子项（播放上报 30 秒口径改造、真榜单、专辑/风格页、
+相似歌曲、热门搜索词、评论父子结构、用户歌单、听歌报告等）**一律未动**。
+相关新端点在本地后端源码里已经出现（`SongStatController` / `SpectrumController` /
+`SearchController` 等），但**未冻结契约不等于可依赖**，接入前必须先确认契约。
 
 **若你看的代码与本文描述不一致，以代码为准，并顺手更新本文。**
 仓库仍在演进（历史提交可见从「初始化项目」到「播放历史/我的评论」的多轮迭代），
@@ -769,13 +896,23 @@ null → 占位图、非空 → `mediaUrl(..., true)`（主机改写 + Content-T
 
 **已静态验证的**：
 
-- 构建通过（0 error，唯一告警为未配置签名）。
-- 路由表与 `@Entry` 页面一一对应（20/20）。
+- 构建通过（0 error，**0 ArkTS 告警**；干净重建与增量构建均验证过）。
+- 路由表与 `@Entry` 页面一一对应（**21/21**，本轮新增 `pages/Download/DownloadPage`）。
 - 接口路径与请求方法与后端 Controller 一致。
 - `notifyTrack` 的 3 个触发点位置。
 - 归约后的代码统计（文件数、动效计数、持久化键清单等）。
 - **`tools/verify.py` 的 17 项检查对当前工作区全部通过**，
   且 `tools/selftest.py` 证明这些检查在约束被破坏时确实会失败（见 3.5）。
+
+**本轮新增的、仍需真机确认的**（静态核对 API 签名不足以证明行为正确）：
+
+- 耳机插入/拔出是否真的触发 `deviceChange`，提示与「拔出即暂停」是否生效；
+  **耳机线控按键（上一首/下一首/暂停）是否经 AVSession 生效**（本轮只做了代码路径确认）。
+- 下载 → 断网 → 播放是否真的走本地文件；删除下载后是否恢复网络播放。
+- 队列拖动排序的实际手感与 `onMove` 的 index 语义（静态已按 SDK 签名实现）。
+- 双击暂停与单击切歌词的判定窗口（260ms）在真机上是否符合预期。
+- 歌词分享图的字体度量与渲染效果（离屏画布与设备字体有关）。
+- 无网横幅在真机上的出现/消失时机。
 
 ### 11.3 维护指引
 

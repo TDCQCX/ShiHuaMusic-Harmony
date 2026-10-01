@@ -86,6 +86,16 @@ struct SearchPage {
     StorageUtil.remove(HISTORY_KEY);
   }
 
+  /** 删除单条搜索历史（长按某个词条） */
+  private removeHistory(word: string): void {
+    this.history = this.history.filter((item: string) => item !== word);
+    if (this.history.length === 0) {
+      StorageUtil.remove(HISTORY_KEY);
+    } else {
+      StorageUtil.putObject<string[]>(HISTORY_KEY, this.history);
+    }
+  }
+
   private onInput(value: string): void {
     this.keyword = value;
     if (this.debounceTimer !== -1) {
@@ -293,11 +303,18 @@ struct SearchPage {
                 .borderRadius(ThemeUtil.getBorderRadius('full'))
                 .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
                 .onClick(() => this.searchKeyword(word))
+                .gesture(LongPressGesture().onAction(() => this.removeHistory(word)))
                 .clickEffect({ level: ClickEffectLevel.LIGHT })
             }, (word: string) => word)
           }
           .width('100%')
-          .margin({ bottom: ThemeUtil.getSpacing('lg') })
+          .margin({ bottom: ThemeUtil.getSpacing('md') })
+
+          Text('长按历史词条可删除单条')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .width('100%')
+            .margin({ bottom: ThemeUtil.getSpacing('lg') })
         }
 
         Text('热门搜索')

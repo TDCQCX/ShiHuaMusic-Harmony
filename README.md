@@ -16,7 +16,7 @@
 ## 功能特性
 
 ### 发现与内容
-- 品牌启动页：深紫渐变 + 应用图标卡 + 动态频谱，淡出进入主界面
+- 品牌启动页：海盐青渐变 + 应用图标卡 + 动态频谱，淡出进入主界面
 - 发现页：Banner、推荐歌单（两行三列，左右滑动查看更多）、猜你喜欢
 - 全部音乐：热门榜单 / 新歌榜单、歌手类型与地区筛选、顶部搜索
 - 歌单列表 / 歌单详情（评论、收藏）、歌手列表 / 歌手详情
@@ -40,6 +40,19 @@
 - 我的喜欢、最近播放、我的歌单、歌单收藏、我的评论
 - 意见反馈、主题设置（白色 / 黑色全局切换，深色模式组件配色独立适配）
 
+### 离线与设备
+- **下载歌曲（真离线）**：音频落应用沙箱，播放时优先使用本地文件；「我的 → 我的下载」可看占用空间、单条删除、全部清空
+- **耳机插入提示 / 拔出即暂停**：用系统音频设备变化事件实现，避免拔出后外放出声
+- **无网提示**：顶部横幅提示并支持重试，网络恢复后自动消失
+- **播放容错**：单曲连续播放失败 2 次自动跳到下一首，不会卡在同一首上
+
+### 交互细节
+- 播放队列长按拖动排序、单条移除、一键清空
+- 歌曲行**长按**弹出操作菜单：下一首播放 / 下载
+- 播放页唱片：**单击**切换歌词与唱片、**双击**暂停/继续、**长按**保存封面到图库、**下拉**收起页面
+- 歌词页可生成**歌词分享图**（封面 + 歌名 + 当前歌词）并保存到图库
+- 搜索历史支持长按删除单条
+
 ## 技术栈
 
 | 分类 | 技术 |
@@ -49,13 +62,21 @@
 | 音频播放 | AVPlayer（@kit.MediaKit） |
 | 系统播控 | AVSession（@kit.AVSessionKit）：通知栏、锁屏、播控中心、蓝牙控制 |
 | 网络请求 | @ohos.net.http（HttpUtil 统一封装：Token 注入、401 处理、超时控制） |
-| 本地存储 | @ohos.data.preferences（主题、播放状态、Token 持久化、播放历史本地缓存） |
+| 本地存储 | @ohos.data.preferences（主题、播放状态、Token 持久化、播放历史本地缓存、已下载清单） |
 | 系统深色模式 | @ohos.display |
-| 相册 / 图片 | @kit.MediaLibraryKit、@kit.ImageKit（头像选择与裁剪） |
+| 音频设备 | @kit.AudioKit（AudioRoutingManager 设备变化：耳机插拔检测） |
+| 网络状态 | @kit.NetworkKit（connection：无网检测） |
+| 下载 | @kit.BasicServicesKit（request.downloadFile：歌曲下载到沙箱） |
+| 相册 / 图片 | @kit.MediaLibraryKit、@kit.ImageKit（头像选择与裁剪、封面与分享图保存） |
+| 图形绘制 | ArkUI OffscreenCanvas（歌词分享图） |
 | 文件系统 | @kit.CoreFileKit（fileIo） |
 | 文件上传 | @kit.BasicServicesKit（request.uploadFile） |
 | 应用框架 | @kit.AbilityKit（UIAbility）、@kit.ArkUI（router / window / prompt）、@kit.PerformanceAnalysisKit（hilog） |
 | 构建工具 | hvigor（hvigorw） |
+
+**权限**（`entry/src/main/module.json5`）：`ohos.permission.INTERNET`、
+`ohos.permission.KEEP_BACKGROUND_RUNNING`、
+`ohos.permission.GET_NETWORK_INFO`（无网检测用；`system_grant` + `normal`，不弹授权框）。
 
 ## 项目结构
 
@@ -73,12 +94,14 @@ ShiHuaMusic/
 │   │   ├── Login/ · Register/      # 登录 / 注册
 │   │   ├── Search/                 # 全局搜索
 │   │   ├── MyFavorites/ · RecentPlay/ · MyPlaylists/
+│   │   ├── Download/               # 我的下载（离线）
 │   │   ├── Playlist/ · PlaylistDetail/
 │   │   ├── Artist/ · ArtistDetail/
 │   │   ├── PlayDetail/             # 播放页、歌曲评论
 │   │   └── Rank/                   # 榜单
-│   ├── components/                 # BottomPlayer 全局播放器、SongRow、Loading/Empty/Error 视图
-│   ├── utils/                      # AudioManager、MediaSessionManager、HttpUtil、ThemeUtil、StorageUtil 等
+│   ├── components/                 # BottomPlayer 全局播放器、SongRow、OfflineBanner、Loading/Empty/Error 视图
+│   ├── utils/                      # AudioManager、MediaSessionManager、HttpUtil、ThemeUtil、StorageUtil、
+│   │                               # AudioDeviceWatcher、DownloadManager、NetworkWatcher、ImageSaver、LyricShareCard 等
 │   ├── api/                        # ApiService 接口封装
 │   └── types/                      # 全局类型定义
 ├── build-profile.json5             # SDK 版本与构建配置

@@ -13,7 +13,10 @@
  */
 import { ApiService } from '../api/ApiService';
 import { AudioManager, TrackChangeListener } from './AudioManager';
+import { AudioDeviceWatcher } from './AudioDeviceWatcher';
+import { DownloadManager } from './DownloadManager';
 import { HttpUtil } from './HttpUtil';
+import { NetworkWatcher } from './NetworkWatcher';
 import { StorageUtil } from './StorageUtil';
 import { TrackMapper } from './TrackMapper';
 import { PlayHistory, TrackModel, UserInfo, historyItems } from '../types/common';
@@ -73,6 +76,11 @@ export class GlobalDataManager {
     }
     this.initialized = true;
     await HttpUtil.loadServerConfig();
+    // 已下载清单与音频设备监听都属于「与应用同生命周期」的基础设施，
+    // 在这里初始化，保证它们先于任何播放建立
+    await DownloadManager.getInstance().initialize();
+    AudioDeviceWatcher.getInstance().start();
+    NetworkWatcher.getInstance().start();
     const token: string = await StorageUtil.getString('token', '');
     if (token) {
       HttpUtil.setToken(token);

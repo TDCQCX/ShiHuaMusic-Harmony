@@ -5,6 +5,8 @@ import { window } from '@kit.ArkUI';
 import { GlobalDataManager } from '../utils/GlobalDataManager';
 import { AppContext } from '../utils/AppContext';
 import { AudioManager } from '../utils/AudioManager';
+import { AudioDeviceWatcher } from '../utils/AudioDeviceWatcher';
+import { NetworkWatcher } from '../utils/NetworkWatcher';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ShiHuaMusic';
@@ -27,6 +29,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    // 解绑音频设备与网络监听（与 start() 成对，避免注册泄漏）
+    AudioDeviceWatcher.getInstance().stop();
+    NetworkWatcher.getInstance().stop();
     // 释放 AVPlayer 与媒体会话，避免进程退出后仍占用音频焦点
     AudioManager.getInstance().release().then(() => {
       hilog.info(DOMAIN, TAG, 'Audio resources released');

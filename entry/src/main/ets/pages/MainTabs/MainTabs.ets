@@ -13,6 +13,7 @@ import { IndexPage } from '../Index/IndexPage';
 import { LibraryPage } from '../Library/LibraryPage';
 import { UserPage } from '../User/UserPage';
 import { BottomPlayer } from '../../components/BottomPlayer';
+import { OfflineBanner } from '../../components/common/OfflineBanner';
 import { TabManager } from '../../utils/TabManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { NavUtil } from '../../utils/NavUtil';
@@ -186,6 +187,10 @@ struct MainTabs {
       }
       .width('100%')
 
+      // 无网提示横幅：悬在顶部，恢复网络后自动消失
+      OfflineBanner({ onRetry: () => this.retryCurrentTab() })
+        .width('100%')
+
       // 隐藏节点：订阅主题版本变化，驱动整页重建
       Text(this.themeVersion.toString())
         .fontSize(0)
@@ -195,5 +200,13 @@ struct MainTabs {
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
+  }
+
+  /**
+   * 横幅「重试」：网络恢复后让当前 Tab 重新拉数据。
+   * 三个 Tab 页面各自订阅了网络状态，这里通过 Tab 索引广播一次重载请求。
+   */
+  private retryCurrentTab(): void {
+    TabManager.requestReload(this.currentTab);
   }
 }

@@ -2,12 +2,16 @@
  * 歌曲行组件
  *
  * 统一列表项视觉：封面 / 歌名 / 歌手·专辑 / 收藏 / 时长 / 播放。
- * 支持：序号模式、封面模式、收藏态、当前播放高亮、逐项入场动画。
+ * 支持：序号模式、封面模式、收藏态、当前播放高亮、逐项入场动画、
+ * 长按操作菜单（下一首播放 / 下载）、已下载标记。
  */
 import { ThemeUtil, Motion } from '../utils/ThemeUtil';
 import { FormatUtil } from '../utils/FormatUtil';
 import { SafeUtil } from '../utils/SafeUtil';
-import { Song } from '../types/common';
+import { AudioManager } from '../utils/AudioManager';
+import { DownloadManager } from '../utils/DownloadManager';
+import { TrackMapper } from '../utils/TrackMapper';
+import { Song, TrackModel } from '../types/common';
 
 @Component
 export struct SongRow {
@@ -19,6 +23,8 @@ export struct SongRow {
   @Prop active: boolean = false;
   /** 入场动画：先隐藏再淡入上移 */
   @State entered: boolean = false;
+  /** 该曲是否已下载（离线可用） */
+  @State downloaded: boolean = false;
 
   onPlay?: (song: Song, index: number) => void;
   onLike?: (song: Song) => void;
@@ -34,6 +40,7 @@ export struct SongRow {
         this.entered = true;
       });
     }, Math.min(this.index, 10) * Motion.STAGGER);
+    this.downloaded = DownloadManager.getInstance().isDownloaded(this.song.songId);
   }
 
   aboutToDisappear(): void {
@@ -41,6 +48,69 @@ export struct SongRow {
     if (this.enterTimer !== -1) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
+    }
+  }
+
+  /**
+   * 长按操作菜单：下一首播放 / 下载。
+   * 用 ActionSheet 与评论区长按交互保持一致（同一套系统控件、同样轻量）。
+   * 「下一首播放」直接在这里落到播放队列（AudioManager.insertNext），
+   * 各页面无需重复实现。
+   */
+  private showRowActions(): void {
+    const manager: DownloadManager = DownloadManager.getInstance();
+    const alreadyDownloaded: boolean = manager.isDownloaded(this.song.songId);
+    const sheets: SheetInfo[] = [
+      {
+        title: '下一首播放',
+        action: () => {
+          this.playNext();
+        }
+      }
+    ];
+    if (!alreadyDownloaded) {
+      sheets.push({
+        title: '下载',
+        action: () => {
+          this.startDownload();
+        }
+      });
+    }
+    this.getUIContext().showActionSheet({
+      title: this.song.songName,
+      message: this.song.artistName,
+      autoCancel: true,
+      sheets: sheets
+    });
+  }
+
+  /** 插到当前播放曲目之后（不打断播放，只改队列顺序） */
+  private playNext(): void {
+    const track: TrackModel = TrackMapper.fromSong(this.song);
+    AudioManager.getInstance().insertNext(track);
+    this.toast('已添加到下一首播放');
+  }
+
+  /** 下载当前歌曲到沙箱，完成后提示（播放中的曲目不切换音源，见 DownloadManager 说明） */
+  private startDownload(): void {
+    const manager: DownloadManager = DownloadManager.getInstance();
+    if (!SafeUtil.hasText(this.song.audioUrl)) {
+      this.toast('该歌曲暂无可下载的音频地址');
+      return;
+    }
+    this.toast('已开始下载');
+    manager.download(this.song.songId, SafeUtil.text(this.song.audioUrl), this.song.songName,
+      this.song.artistName, SafeUtil.text(this.song.coverUrl)).then((record) => {
+      this.downloaded = record !== null;
+      this.toast(record !== null ? '下载完成，下次播放将使用本地文件' : '下载失败，请稍后重试');
+    });
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
     }
   }
 
@@ -109,6 +179,13 @@ export struct SongRow {
           })
       }
 
+      if (this.downloaded) {
+        SymbolGlyph($r('sys.symbol.checkmark_circle'))
+          .fontSize(14)
+          .fontColor([ThemeUtil.getColor('success')])
+          .margin({ right: 4 })
+      }
+
       Text(FormatUtil.formatDuration(Number(SafeUtil.text(this.song.duration))))
         .fontSize(ThemeUtil.getFontSize('xs'))
         .fontColor(ThemeUtil.getColor('textHint'))
@@ -135,6 +212,7 @@ export struct SongRow {
         this.onPlay(this.song, this.index);
       }
     })
+    .gesture(LongPressGesture().onAction(() => this.showRowActions()))
     .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 }

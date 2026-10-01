@@ -19,6 +19,7 @@ import { ApiService } from '../api/ApiService';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { MediaSessionManager } from './MediaSessionManager';
 import { StorageUtil } from './StorageUtil';
+import { DownloadManager } from './DownloadManager';
 import { PlayMode, PlayerState, TrackModel } from '../types/common';
 
 export type PlayStatusListener = (isPlaying: boolean) => void;
@@ -27,6 +28,7 @@ export type TrackChangeListener = (track: TrackModel, index: number) => void;
 export type StateListener = (state: PlayerState) => void;
 export type PlayModeListener = (mode: PlayMode) => void;
 export type TrackListListener = (tracks: TrackModel[], currentIndex: number) => void;
+export type ErrorListener = (message: string) => void;
 
 export class AudioManager {
   private static instance: AudioManager | null = null;
@@ -64,6 +66,16 @@ export class AudioManager {
   private stateListeners: StateListener[] = [];
   private playModeListeners: PlayModeListener[] = [];
   private trackListListeners: TrackListListener[] = [];
+  private errorListeners: ErrorListener[] = [];
+
+  /**
+   * 连续播放失败计数：达到阈值自动跳到下一首。
+   * 单曲地址损坏时若只提示不跳过，用户会卡在同一首上反复点播放。
+   * 成功播放一首后清零（见 play() 与 restartCurrent()）。
+   */
+  private consecutiveFailures: number = 0;
+  /** 已排定的自动跳过，避免 error 事件与 failWith 重复触发 */
+  private autoSkipScheduled: boolean = false;
 
   private constructor() {
   }
@@ -207,13 +219,14 @@ export class AudioManager {
     if (token !== this.playToken) {
       return;
     }
-    if (!track.url) {
+    const source: string = this.playbackUrl(track);
+    if (!source) {
       this.failWith('无法获取播放地址');
       return;
     }
     try {
       this.switching = true;
-      await this.switchTrack(track.url);
+      await this.switchTrack(source);
       if (token !== this.playToken) {
         return;
       }
@@ -225,6 +238,9 @@ export class AudioManager {
       this.playerState = PlayerState.PLAYING;
       this.playEndHandled = false;
       this.playEndScheduled = false;
+      // 本次播放成功：清空连续失败计数与跳过标记
+      this.consecutiveFailures = 0;
+      this.autoSkipScheduled = false;
       this.notifyPlay(true);
       this.notifyState(this.playerState);
       this.notifyTrack(track, this.currentIndex);
@@ -235,6 +251,7 @@ export class AudioManager {
     } catch (error) {
       if (token === this.playToken) {
         this.failWith('播放失败，请稍后重试');
+        this.scheduleAutoSkip();
       }
       console.error('播放失败: ' + JSON.stringify(error));
     } finally {
@@ -513,6 +530,15 @@ export class AudioManager {
     this.removeListener(this.trackListListeners, listener);
   }
 
+  /** 播放失败通知：界面据此提示用户（自动跳过由内核自己做） */
+  onError(listener: ErrorListener): void {
+    this.errorListeners.push(listener);
+  }
+
+  offError(listener: ErrorListener): void {
+    this.removeListener(this.errorListeners, listener);
+  }
+
   private removeListener<T>(listeners: T[], listener: T): void {
     const index = listeners.indexOf(listener);
     if (index > -1) {
@@ -627,6 +653,9 @@ export class AudioManager {
       this.playerState = PlayerState.ERROR;
       this.notifyPlay(false);
       this.notifyState(this.playerState);
+      this.notifyError('播放出错，正在尝试下一首');
+      // 流地址损坏等运行时错误同样计入连续失败，与 play() 的 catch 共用一套自动跳过
+      this.scheduleAutoSkip();
     });
   }
 
@@ -772,12 +801,27 @@ export class AudioManager {
    *
    * SongVO 已直接返回完整 audioUrl，正常情况无需额外请求；
    * 仅当地址缺失时提示错误，避免调用不存在的接口。
+   *
+   * 已下载的曲目优先使用沙箱内的本地文件（真离线）：
+   * 命中时会覆盖 track.url 为 `file://` + 沙箱绝对路径。
    */
   private async resolveTrackUrl(track: TrackModel): Promise<void> {
+    const numericId: number = Number(track.id);
+    if (!isNaN(numericId) && numericId > 0) {
+      const localPath: string | null = DownloadManager.getInstance().getLocalPath(numericId);
+      if (localPath !== null) {
+        track.offlinePath = 'file://' + localPath;
+      }
+    }
     if (track.url && track.url.length > 0) {
       return;
     }
     console.warn('曲目缺少播放地址: ' + track.id);
+  }
+
+  /** 实际用于播放的地址：已下载的曲目走本地文件 */
+  private playbackUrl(track: TrackModel): string {
+    return track.offlinePath && track.offlinePath.length > 0 ? track.offlinePath : track.url;
   }
 
   private async playFromSession(): Promise<void> {
@@ -838,12 +882,118 @@ export class AudioManager {
     }
   }
 
+  /**
+   * 把指定曲目插到当前曲目之后（「下一首播放」）。
+   *
+   * 注意：只改队列顺序并持久化，**不主动触发播放**，否则会打断当前播放。
+   * 若目标曲目已在队列中，先移除原位置再插入，避免出现重复条目。
+   *
+   * @returns 插入后的下标；目标无效时返回 -1
+   */
+  insertNext(track: TrackModel): number {
+    if (this.trackList.length === 0 || this.currentIndex < 0) {
+      this.setTrackList([track], 0);
+      return 0;
+    }
+    const existing: number = this.trackList.findIndex((item: TrackModel) => item.id === track.id);
+    if (existing === this.currentIndex) {
+      return this.currentIndex;
+    }
+    if (existing >= 0) {
+      this.trackList.splice(existing, 1);
+      if (existing < this.currentIndex) {
+        this.currentIndex--;
+      }
+    }
+    const insertAt: number = this.currentIndex + 1;
+    this.trackList.splice(insertAt, 0, track);
+    this.persistTrackList();
+    this.notifyTrackList();
+    this.mediaSession.setQueue(this.trackList, this.currentIndex);
+    return insertAt;
+  }
+
+  /**
+   * 调整队列顺序（播放队列抽屉的拖动排序）。
+   * 拖动的可能是当前正在播放的曲目，因此要同步修正 currentIndex。
+   */
+  moveTrack(from: number, to: number): void {
+    const total: number = this.trackList.length;
+    if (from < 0 || from >= total || to < 0 || to >= total || from === to) {
+      return;
+    }
+    const moved: TrackModel = this.trackList[from];
+    const playing: TrackModel | null = this.getCurrentTrack();
+    this.trackList.splice(from, 1);
+    this.trackList.splice(to, 0, moved);
+    // 下标跟随正在播放的曲目走，避免拖完之后高亮错位
+    if (playing !== null) {
+      const fixed: number = this.trackList.findIndex((item: TrackModel) => item.id === playing.id);
+      if (fixed >= 0) {
+        this.currentIndex = fixed;
+      }
+    }
+    this.persistTrackList();
+    this.notifyTrackList();
+    this.mediaSession.setQueue(this.trackList, this.currentIndex);
+  }
+
   private failWith(message: string): void {
     this.playerState = PlayerState.ERROR;
     this.notifyPlay(false);
     this.notifyState(this.playerState);
+    this.notifyError(message);
     console.error(message);
   }
+
+  /**
+   * 播放失败时自动跳过。
+   *
+   * 为什么需要：曲目地址损坏（后端 404 / 对象存储缺文件）时，
+   * 若只提示不跳过，用户会卡在同一首歌上反复点播放 —— 体验上等同于卡死。
+   *
+   * 阈值 2 的原因：单次失败可能只是网络抖动，立刻跳歌过于激进；
+   * 连续两次仍失败说明这首歌确实播不了。
+   * 成功播放后会清零计数（见 play() 与 restartCurrent()）。
+   *
+   * 同一次播放尝试只会计一次：AVPlayer 的 error 事件与 play() 的 catch
+   * 可能对同一次失败都触发，按 playToken 折叠掉重复计数。
+   */
+  private scheduleAutoSkip(): void {
+    if (this.countedFailureToken === this.playToken && this.playToken !== 0) {
+      return;
+    }
+    this.countedFailureToken = this.playToken;
+    this.consecutiveFailures++;
+    if (this.consecutiveFailures < AudioManager.MAX_CONSECUTIVE_FAILURES) {
+      return;
+    }
+    if (this.autoSkipScheduled) {
+      return;
+    }
+    if (this.trackList.length <= 1) {
+      // 队列里只有一首，跳过没有意义，保持提示即可
+      this.consecutiveFailures = 0;
+      return;
+    }
+    this.autoSkipScheduled = true;
+    this.consecutiveFailures = 0;
+    const token: number = this.playToken;
+    setTimeout(async () => {
+      this.autoSkipScheduled = false;
+      // 期间用户已手动操作（切歌/暂停）则放弃本次跳过
+      if (token !== this.playToken) {
+        return;
+      }
+      console.warn('连续播放失败，自动跳到下一首');
+      await this.next();
+    }, 300);
+  }
+
+  /** 连续失败达到该次数后自动跳过 */
+  private static readonly MAX_CONSECUTIVE_FAILURES: number = 2;
+  /** 已计入失败的播放令牌，避免同一次失败被 error 事件与 catch 重复计数 */
+  private countedFailureToken: number = -1;
 
   private persistTrackList(): void {
     StorageUtil.putObject<TrackModel[]>('audio_track_list', this.trackList);
@@ -881,5 +1031,9 @@ export class AudioManager {
 
   private notifyTrackList(): void {
     this.trackListListeners.forEach((listener: TrackListListener) => listener(this.trackList, this.currentIndex));
+  }
+
+  private notifyError(message: string): void {
+    this.errorListeners.forEach((listener: ErrorListener) => listener(message));
   }
 }
