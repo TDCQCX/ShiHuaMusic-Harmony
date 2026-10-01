@@ -7,6 +7,8 @@
 
 拾华音乐是一款基于 **HarmonyOS NEXT（API 20）** 原生开发的在线音乐播放应用。项目沿袭 `music-client（Vue）→ music-miniprogram（微信小程序）→ ShiHuaMusic-Harmony` 的移植路径，对接自建后端服务与 MinIO 对象存储，覆盖发现、搜索、歌单、播放、用户与系统播控的完整音乐体验。
 
+> **接手开发 / 交接**：请先读 [`HANDOFF.md`](HANDOFF.md) —— 其中包含硬约束（哪些不能动）、代码地图与关键 API、构建与验证链路、以及一份「踩坑清单」（含静默失效类陷阱）。
+
 ## 功能特性
 
 ### 发现与内容
