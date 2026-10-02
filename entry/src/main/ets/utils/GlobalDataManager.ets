@@ -229,15 +229,16 @@ export class GlobalDataManager {
 
   // ========== 我的喜欢（委托 FavoriteStore） ==========
 
-  /** 该曲是否已被我收藏：本地集合优先，服务端 likeStatus 也认（契约 §8 第 11 条） */
-  isFavoriteSong(songId: number, serverLikeStatus?: number | null): boolean {
-    return FavoriteStore.getInstance().isFavorite(songId, serverLikeStatus);
-  }
-
-  /** 拉取「我的喜欢」建立本地集合；未登录直接跳过 */
+  /**
+   * 拉取「我的喜欢」建立本地集合；未登录直接跳过。
+   * 已同步过就不再拉（避免每次进页面都发请求）。
+   */
   async syncFavoriteSongs(): Promise<boolean> {
     if (!this.isLoggedIn || !HttpUtil.hasToken()) {
       return false;
+    }
+    if (FavoriteStore.getInstance().isLoaded()) {
+      return true;
     }
     return await FavoriteStore.getInstance().sync();
   }
@@ -462,10 +463,10 @@ export class GlobalDataManager {
    */
   async removeRecentPlay(id: string): Promise<void> {
     this.recentPlayHistory = this.recentPlayHistory.filter((item: TrackModel) => item.id !== id);
-    // 删掉的正是本轮计时的曲目时重置本轮，允许它下次播放重新计数
-    if (id === this.roundTrackId) {
-      this.beginPlayRound('');
-    }
+    // ⚠ 这里**刻意不重置本轮计时**。
+    // 早先写成「删掉的正是本轮曲目就 beginPlayRound('')」，但那会让正在播放的这一轮
+    // 下一帧就被当成"换了首歌"重新开轮 → 同一段连续播放又获得一次上报机会（二次计数）。
+    // "下次播放重新计入"本来就不需要额外处理：换歌/重播都走 beginPlayRound() 复位。
     await this.cacheHistoryLocally();
     if (!this.isLoggedIn || !HttpUtil.hasToken()) {
       return;

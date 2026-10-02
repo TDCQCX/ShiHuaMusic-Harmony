@@ -194,6 +194,18 @@ CASES = [
      'entry/src/main/ets/pages/Album/AlbumListPage.ets',
      'const result: ApiResult<Album[]> = await ApiService.getArtistAlbums(this.artistId);',
      'const result: ApiResult<Album[]> = await ApiService.getAllAlbums({ pageNum: 1, pageSize: 20, keyword: undefined, artistId: undefined });'),
+    ('L15 收藏后不自增版本号（跨页红心不刷新）',
+     'entry/src/main/ets/utils/FavoriteStore.ets',
+     '    if (this.syncing) {\n      this.pendingChanges.set(songId, favorite);\n    }\n    FavoriteStore.bumpTick();',
+     '    if (this.syncing) {\n      this.pendingChanges.set(songId, favorite);\n    }'),
+    ('L16 FavoriteStore 首页失败就清空集合（红心整会话失效）',
+     'entry/src/main/ets/utils/FavoriteStore.ets',
+     '      if (!firstPageOk) {\n        // 一页都没成功：保留旧集合，不置 loaded，让下次还能重试\n        console.warn(\'同步我的喜欢失败（首屏未成功），保留本地集合\');\n        return false;\n      }',
+     ''),
+    ('L17 removeRecentPlay 重置本轮（造成二次上报）',
+     'entry/src/main/ets/utils/GlobalDataManager.ets',
+     '    // ⚠ 这里**刻意不重置本轮计时**。',
+     "    if (id === this.roundTrackId) {\n      this.beginPlayRound('');\n    }\n    // ⚠ 这里**刻意不重置本轮计时**。"),
 ]
 
 EXPECT_IDS = {
@@ -226,6 +238,9 @@ EXPECT_IDS = {
     'L12': 'L12',
     'L13': 'L13',
     'L14': 'L14',
+    'L15': 'L15',
+    'L16': 'L16',
+    'L17': 'L17',
     'L6b': 'L6',
 }
 

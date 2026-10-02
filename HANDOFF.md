@@ -191,7 +191,7 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80      # 稍�
 | 关 | 工具 | 作用 | 判定 |
 | --- | --- | --- | --- |
 | 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 14 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器风险规则正例全抓/负例全放过、源码指纹算法可重复、新鲜度判断该报警时报警 | 必须 `0` |
-| 2/4 | `tools/verify.py --json` | **静态基准校验 36 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位） + **L1~L10 响应式与健壮性**（@State 同引用回写、非空断言、评论区版本号驱动、一次播放只报一次、重播识别、频谱缓存上限与释放、下载等待兜底、分页回退、未用导入、父刷新失效缓存）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
+| 2/4 | `tools/verify.py --json` | **静态基准校验 43 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位） + **L1~L17 响应式与健壮性**（@State 同引用回写、非空断言、评论区版本号驱动、一次播放只报一次、重播识别、频谱缓存上限与释放、下载等待兜底、分页回退、未用导入、父刷新失效缓存、红心走本地集合、收藏集合统一维护、页面必须有入口、封装端点必须接线、收藏版本号广播、首页失败不清空集合、删除历史不重置本轮）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
 | 3/4 | hvigorw `assembleHap` | 编译构建 | 必须 `BUILD SUCCESSFUL` + `HVIGOR_EXIT=0` |
 | 4/4 | `tools/audit.py --out` | **改动审计**：比对源码指纹 → 改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
 
@@ -994,8 +994,8 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 - 接口路径与请求方法与后端 Controller 一致（68 个路径全在契约登记内）。
 - `notifyTrack` 的 3 个触发点位置。
 - 归约后的代码统计（文件数、动效计数、持久化键清单等）。
-- **`tools/verify.py` 的 36 项检查对当前工作区全部通过**，
-  且 `tools/selftest.py` 用 23 个「故意破坏」用例证明这些检查在被破坏时确实会失败（见 3.5）。
+- **`tools/verify.py` 的 43 项检查对当前工作区全部通过**，
+  且 `tools/selftest.py` 用 34 个「故意破坏」用例证明这些检查在被破坏时确实会失败（见 3.5）。
 
 **本轮新增的、仍需真机确认的**（静态核对 API 签名不足以证明行为正确）：
 
@@ -1102,6 +1102,29 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 | 7 | NOTE | 死代码 | 删除 `PlaylistDetailPage` 的 `commentItem` + `toggleCommentLike`（评论已全部交给 `CommentSection`）；`SpectrumUtil.clear()` 从"零调用"改为在 `PlayDetailPage.aboutToDisappear()` 调用（**不在切歌时调** —— 切歌马上要新歌频谱，清了等于白缓存） |
 | 8 | NOTE | `PageData.items` 声明为 `T[]` 但后端可能返回 null | 类型改为 `T[] | null`（编译期即强制走归一化函数） |
 | 4 | WARN | `HANDOFF.md` 6 处与代码不符 | 已逐条订正；**行号引用一律改成「方法名 + 文件名」**（本文件已多次因行号漂移而失真） |
+
+**独立复核又抓出的 3 个问题（本轮已修）**：
+
+| # | 严重度 | 问题 | 处理 |
+| --- | --- | --- | --- |
+| 15 | 中 | `FavoriteStore.sync()` 第 1 页返回**业务错误码**时，用空集合覆盖本地数据并置 `loaded=true` → 红心整会话全空心且不再补拉（与"失败保留旧集合"的注释相反） | 区分「首页失败」与「中途失败」：首页失败直接返回 false 且不置 `loaded`；中途失败保留已拉到的部分。新增 **L16** |
+| 16 | 中 | `sync()` 整体覆盖集合，拉取期间用户点的收藏会被丢掉；且 `initialize` 与 `checkLoginStatus` 可并发触发 | 加 `syncing` 并发锁 + `pendingChanges` 记录同步期间的改动，结束后叠加回去 |
+| 17 | 中 | 跨页面红心不即时刷新：底部播放器/播放页收藏时，列表页已渲染的 `SongRow` 的 `song` 对象没变，ArkUI 不重建 | 新增 `FavoriteStore.TICK_KEY`（AppStorage 版本号）广播，`SongRow` 用 `@StorageLink` 订阅并在 build 里显式读取 —— 与仓库既有 `themeVersion` 同一套做法。新增 **L15** |
+| 18 | 中 | `removeRecentPlay()` 里 `beginPlayRound('')` 会把正在播放的这一轮重置 → 下一帧被当成"换了首歌"重新开轮，**同一段连续播放获得二次上报机会** | 删掉那处重置（"下次播放重新计入"本来就不需要它）。新增 **L17** |
+| 19 | 中 | 检查项自身的脆弱性：K5 的旧正则要求"闭括号恰好两空格缩进"，换写法会**静默漏检**；L14 的白名单里混进了已接线的 `getSongLyric` 与不存在的方法（等于永久豁免），且"注释里出现 `ApiService.xxx`"会被算成已接线 | K5 改为**括号配平扫描**（不依赖缩进形状）；L14 白名单只保留 5 个并逐条注明理由、判定前先剔除注释行 |
+| 20 | 低 | `HANDOFF.md` 的「36 项 / 23 个用例」是本轮新写错的数字（实际 40 / 31） | 已订正为 43 / 34（含本轮新增的 L15~L17） |
+
+**已知但有意不改的 3 处**（不是遗漏）：
+
+- **「拖回第一秒」会被算作新一轮**：判据要求 `lastProgressMs > 1000` 才成立，
+  正常播放的 timeUpdate 抖动不会满足；用户显式往回拖到开头按"重新播放"处理是合理的。
+  但它确实是一条可被人为放大的计数路径 —— 若将来要严格防作弊，应改为
+  「只在 `AudioManager` 的播放完成回调后」才允许开新一轮。
+- **`PlayDetailPage` / `ArtistDetailPage` 的歌单/歌手详情列表**：收藏后靠 `favoriteTick` 重绘，
+  但如果这些页面自己缓存了 `song.likeStatus` 且渲染时优先用它，仍可能短暂不一致 ——
+  目前它们都走 `SongRow.isLiked()`（集合优先），实测无问题。
+- **`SongRow.downloadPercent` 在 `total` 为 0 时恒显示 0%**：SDK 未给总大小时无法算百分比，
+  保持显示 0% 比显示空白更不容易让人以为卡住。
 
 **L4 这次事故的教训（写进检查项注释，别再踩）**：
 「修 bug 必须同时修规则」 —— 规则写反会把 bug 锁成必须满足，

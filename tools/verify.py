@@ -395,9 +395,25 @@ def run_checks(base):
         text = src[f]
         if 'canEdit' not in text:
             continue
-        # 抓 canEdit 判定方法体：形如 `... canEdit(): boolean { ... }`
-        for m in re.finditer(r'canEdit\(\)\s*:\s*boolean\s*\{([\s\S]{0,400}?)\n  \}', text):
-            body = m.group(1)
+        # 抓 canEdit 判定方法体。
+        # ⚠ 不用「闭括号必须恰好两空格缩进」那种形状依赖的正则 ——
+        # 换写法（改缩进、加修饰符、挪到别处）会让正则匹配为空而**静默漏检**。
+        # 这里改用括号配平扫描：从 `canEdit(...) : boolean {` 起按花括号计数找结束位置。
+        for m in re.finditer(r'canEdit\s*\(\s*\)\s*:\s*boolean\s*\{', text):
+            start = m.end() - 1
+            depth = 0
+            end = None
+            for i in range(start, min(len(text), start + 3000)):
+                if text[i] == '{':
+                    depth += 1
+                elif text[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            if end is None:
+                continue
+            body = text[start + 1:end]
             body_code = '\n'.join(ln for ln in body.splitlines()
                                   if not ln.strip().startswith('//'))
             if 'userId' in body_code:
@@ -619,19 +635,57 @@ def run_checks(base):
 
     # L14 已封装的契约端点不得"零调用"（封装了就要接线，否则白做）
     api_src_full = src.get('entry/src/main/ets/api/ApiService.ets', '')
-    api_methods = re.findall(r'static (\w+)\(', api_src_full)
+    api_methods = re.findall(r'^\s+static (\w+)\(', api_src_full, re.M)
     non_api_src = '\n'.join(v for k, v in src.items()
                             if not k.endswith('api/ApiService.ets'))
+    # 剔除注释后再判"有没有被调用"，否则「注释里写了 ApiService.xxx」会被误当成已接线
+    callable_src = '\n'.join(
+        '\n'.join(ln for ln in v.splitlines() if not ln.strip().startswith('//'))
+        for k, v in src.items() if not k.endswith('api/ApiService.ets'))
     unwired = [m for m in api_methods
-               if re.search(r'ApiService\.' + re.escape(m) + r'\b', non_api_src) is None]
-    # 允许的例外：留给后续用的批量接口 / 已由详情代替的轻量接口 / 上传类
-    allowed_unwired = {'getSongsByIds', 'getPlaylistStatus', 'updateMyPlaylistCover',
-                       'getRandomArtists', 'getPlayHistoryCount', 'getStylesBySong',
-                       'getSongLyric'}
+               if re.search(r'ApiService\.' + re.escape(m) + r'\s*\(', callable_src) is None]
+    # 允许的例外：**逐条给出理由**，改这个集合必须说明为什么
+    # （早先误把已接线的 getSongLyric 与不存在的方法写进来，等于永久豁免，被审计指出）
+    allowed_unwired = {
+        'getSongsByIds',      # 批量取歌：队列恢复目前走本地持久化，暂无场景
+        'getPlaylistStatus',  # 歌单详情已带 canEdit，无需单独调
+        'getRandomArtists',   # 不在匿名放行名单，未登录会 401，需先判登录态
+        'getPlayHistoryCount',  # 历史页用分页 total，不需要单独计数接口
+        'getStylesBySong',    # 风格字典暂只有浏览页在用 getAllStyles
+    }
     unexpected = sorted(set(unwired) - allowed_unwired)
     check('L14 契约端点无"意外零调用"（封装即接线）',
           not unexpected,
           '; '.join(unexpected) or f'{len(allowed_unwired)} 个已登记的例外之外无零调用')
+
+    # L15 收藏状态变化必须自增版本号（否则跨页面的红心不会即时刷新）
+    fs = src.get('entry/src/main/ets/utils/FavoriteStore.ets', '')
+    has_tick_key = re.search(r"TICK_KEY: string = 'favoriteTick'", fs) is not None
+    bump_in_set = re.search(
+        r'setFavorite\(songId: number, favorite: boolean\)[\s\S]{0,400}?FavoriteStore\.bumpTick\(\)',
+        fs) is not None
+    row_links = re.search(r'@StorageLink\(FavoriteStore\.TICK_KEY\)', song_row) is not None
+    check('L15 收藏变化广播版本号且 SongRow 订阅（跨页红心即时刷新）',
+          has_tick_key and bump_in_set and row_links,
+          f'有 TICK_KEY={has_tick_key} / setFavorite 内自增={bump_in_set} / SongRow 订阅={row_links}')
+
+    # L16 FavoriteStore 首页拉取失败不得清空集合（否则红心整会话失效且不再重试）
+    guard_first_page = re.search(r'if \(!firstPageOk\)', fs) is not None
+    not_loaded_on_fail = re.search(r'this\.loaded = completed', fs) is not None
+    check('L16 FavoriteStore 首页失败保留旧集合（不置 loaded）',
+          guard_first_page and not_loaded_on_fail,
+          f'首页失败保护={guard_first_page} / loaded 只在完成时置位={not_loaded_on_fail}')
+
+    # L17 删除历史记录不得重置本轮计时（会让同一段播放获得二次上报机会）。
+    # 先剔掉注释行 —— 那条"刻意不重置"的说明里就写着 beginPlayRound，会被误判。
+    gdm_code = '\n'.join(ln for ln in gdm.splitlines()
+                         if not ln.strip().startswith('//'))
+    reset_on_remove = re.search(
+        r'async removeRecentPlay\(id: string\)[\s\S]{0,400}?beginPlayRound\(',
+        gdm_code) is not None
+    check('L17 removeRecentPlay 不重置本轮计时（防二次上报）',
+          not reset_on_remove,
+          '未重置本轮' if not reset_on_remove else '仍在 removeRecentPlay 里 beginPlayRound，会造成二次计数')
 
     # ---- P 仓库卫生 ----
     try:

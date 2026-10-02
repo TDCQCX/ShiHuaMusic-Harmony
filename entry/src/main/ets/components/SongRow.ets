@@ -34,6 +34,12 @@ export struct SongRow {
    * 用负数而不是单靠 0 —— 0% 本身是合法的进度值。
    */
   @State downloadPercent: number = -1;
+  /**
+   * 订阅收藏状态版本号：收藏动作可能发生在别的页面/组件（底部播放器、播放页、
+   * 播控中心），此时本行的 `song` 对象没变、ArkUI 不会重建本组件，
+   * 红心就不会即时刷新。订阅这个版本号即可让红心跟着变。
+   */
+  @StorageLink(FavoriteStore.TICK_KEY) favoriteTick: number = 0;
 
   onPlay?: (song: Song, index: number) => void;
   onLike?: (song: Song) => void;
@@ -230,6 +236,11 @@ export struct SongRow {
 
   build() {
     Row() {
+      // 隐藏节点：显式读取收藏版本号，使别处发生的收藏动作能驱动本行红心重绘
+      Text(this.favoriteTick.toString())
+        .fontSize(0)
+        .width(0)
+        .height(0)
       if (this.showCover) {
         Stack() {
           Image(SafeUtil.image(this.song.coverUrl, $r('app.media.default_cover')))
