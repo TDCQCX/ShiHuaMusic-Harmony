@@ -21,6 +21,7 @@ import { ApiService } from '../api/ApiService';
 import { AudioManager, ProgressListener, TrackChangeListener } from './AudioManager';
 import { AudioDeviceWatcher } from './AudioDeviceWatcher';
 import { DownloadManager } from './DownloadManager';
+import { FavoriteStore } from './FavoriteStore';
 import { HttpUtil } from './HttpUtil';
 import { NetworkWatcher } from './NetworkWatcher';
 import { StorageUtil } from './StorageUtil';
@@ -54,15 +55,24 @@ export class GlobalDataManager {
   private progressListenerRegistered: boolean = false;
 
   // ===== 播放上报的计时状态（契约 §2） =====
-  /** 本轮已累计的实际播放时长（毫秒）；上报后清零以开启下一个周期 */
+  /** 本轮已累计的实际播放时长（毫秒）；**上报不清零**，见 reportedThisCycle */
   private playedMs: number = 0;
-  /** 上一次进度位置，用于算增量与识别 seek */
+  /** 上一次进度位置，用于算增量与识别 seek / 重播 */
   private lastProgressMs: number = 0;
   /**
+   * 本轮是否已上报。
+   * **只在 `beginPlayRound()`（真正开启新一次播放）里复位** —— 这是「一次播放只计一次」的保证。
+   *
+   * ⚠ 历史教训（2026-10-02，被后端审计抓出）：曾用「上报后清零 playedMs」代替这个标记，
+   * 结果同一轮里每累计 30 秒就又满足阈值再报一次 ——
+   * 一首 318 秒的歌会被计约 10 次，直接把 `play_count` 放大 10 倍、污染热度榜。
+   * 契约 §2 的「每次达标都计数」指的是**每一次播放**（一次播放 = 实际播放 ≥30 秒或播完），
+   * 不是「每累计 30 秒」。
+   */
+  private reportedThisCycle: boolean = false;
+  /**
    * 本轮是否已因「播完」上报过。
-   * 只在「停在结尾」这一种情况下防重（否则每帧都会判定为播完）。
-   * **不是**「本轮已报过」的永久标记 —— 那种标记会让重播不再计数，
-   * 与契约 §2「连续重播每次达标都计数」冲突。
+   * 专防「停在结尾」时每帧都判定为播完而重复上报；与 reportedThisCycle 互补。
    */
   private endCycleReported: boolean = false;
   /** 本轮对应的曲目 id，换歌即开新一轮 */
@@ -150,6 +160,8 @@ export class GlobalDataManager {
       // 已登录则尝试用云端历史覆盖本地缓存；失败保持本地方案可用
       if (this.isLoggedIn) {
         await this.syncHistoryFromCloud();
+        // 冷启动恢复会话时也要建一次收藏集合（公共列表红心靠它比对，见 §8 第 11 条）
+        await this.syncFavoriteSongs();
       }
       this.initialized = true;
     } catch (error) {
@@ -191,6 +203,9 @@ export class GlobalDataManager {
     await StorageUtil.putObject<UserInfo>('user_info', userInfo);
     // 登录后立即拉取云端历史，使换设备场景能马上看到记录
     await this.syncHistoryFromCloud();
+    // 同时拉一次「我的喜欢」建立本地集合 —— 公共列表接口的 likeStatus 恒为 0
+    // （契约 §8 第 11 条），红心状态要靠这个集合在客户端比对
+    await this.syncFavoriteSongs();
   }
 
   async updateUserInfo(userInfo: UserInfo): Promise<void> {
@@ -207,8 +222,24 @@ export class GlobalDataManager {
     HttpUtil.clearToken();
     // 与参考实现一致：退出后清空列表中的收藏态，避免残留高亮
     this.audioManager.clearAllLikeStatus();
+    FavoriteStore.getInstance().clear();
     await StorageUtil.remove('token');
     await StorageUtil.remove('user_info');
+  }
+
+  // ========== 我的喜欢（委托 FavoriteStore） ==========
+
+  /** 该曲是否已被我收藏：本地集合优先，服务端 likeStatus 也认（契约 §8 第 11 条） */
+  isFavoriteSong(songId: number, serverLikeStatus?: number | null): boolean {
+    return FavoriteStore.getInstance().isFavorite(songId, serverLikeStatus);
+  }
+
+  /** 拉取「我的喜欢」建立本地集合；未登录直接跳过 */
+  async syncFavoriteSongs(): Promise<boolean> {
+    if (!this.isLoggedIn || !HttpUtil.hasToken()) {
+      return false;
+    }
+    return await FavoriteStore.getInstance().sync();
   }
 
   /**
@@ -225,6 +256,10 @@ export class GlobalDataManager {
         await StorageUtil.putObject<UserInfo>('user_info', result.data);
         if (!this.historyFromCloud) {
           await this.syncHistoryFromCloud();
+        }
+        // 冷启动恢复会话时也要补一次收藏集合（否则公共列表红心全是空心）
+        if (!FavoriteStore.getInstance().isLoaded()) {
+          await this.syncFavoriteSongs();
         }
         return true;
       }
@@ -317,16 +352,22 @@ export class GlobalDataManager {
 
   // ========== 播放上报（契约 §2：实际播放 ≥ 30 秒或播完） ==========
 
-  /** 开启新一轮播放计时 */
+  /** 开启新一轮播放计时（唯一复位 reportedThisCycle 的地方） */
   private beginPlayRound(trackId: string): void {
     this.roundTrackId = trackId;
     this.playedMs = 0;
     this.lastProgressMs = 0;
     this.endCycleReported = false;
+    this.reportedThisCycle = false;
   }
 
   /**
    * 累计实际播放时长并在达标时上报。
+   *
+   * 两个上报条件（契约 §2「取先到者」）：
+   *   1. 本轮累计实际播放 ≥ 30 秒
+   *   2. 播放完成（到结尾）
+   * 两者都受 `reportedThisCycle` 约束 —— **一次播放只计一次**。
    *
    * @param currentTime 当前播放位置（毫秒）
    * @param duration 总时长（毫秒），用于判断是否播完
@@ -343,43 +384,52 @@ export class GlobalDataManager {
       return;
     }
     const delta: number = currentTime - this.lastProgressMs;
+
+    // 进度回退且落到开头 = 同一首从头重播（单曲循环 / 手动 seek 回开头）→ 开新一轮。
+    // 必须这样处理：AudioManager 的单曲循环走 seekTo(0) + restartCurrent()，
+    // **不发 onTrackChange**，否则第二轮永远不会被计数（但那次是"一次播放"）。
+    if (delta <= 0 && this.lastProgressMs > 1000 && currentTime < 1000) {
+      this.beginPlayRound(track.id);
+      this.lastProgressMs = currentTime;
+      return;
+    }
     this.lastProgressMs = currentTime;
-    // 进度回退（重播/回退）或跳变（拖动进度条）都不计入
+    // 其余进度回退或跳变（拖动进度条）都不计入
     if (delta <= 0 || delta > GlobalDataManager.SEEK_JUMP_MS) {
       return;
     }
     this.playedMs += delta;
-    if (this.playedMs >= GlobalDataManager.PLAY_REPORT_THRESHOLD_MS) {
+
+    // 条件 1：累计达标（本轮只报一次）
+    if (!this.reportedThisCycle && this.playedMs >= GlobalDataManager.PLAY_REPORT_THRESHOLD_MS) {
       this.reportOnce();
       return;
     }
-    // 播完也算一次（契约 §2「取先到者」），处理时长为 0 或异常短的情况。
-    // 用 endCycleReported 防止「停在结尾」时每帧重复上报一次。
+    // 条件 2：播完（同样本轮只报一次）
     if (duration > 0 && currentTime >= duration - 300) {
       if (!this.endCycleReported) {
         this.endCycleReported = true;
         this.reportOnce();
       }
     } else if (duration > 0 && currentTime < duration - 1000) {
-      // 离开结尾（seek 回中间 / 重播开头）→ 允许下次到结尾再报
+      // 离开结尾（seek 回中间）→ 允许下次到结尾再报
       this.endCycleReported = false;
     }
   }
 
   /**
-   * 上报一次并**开启下一个计时周期**。
+   * 上报当前轮（幂等：`reportedThisCycle` 保证一轮只报一次）。
    *
-   * 契约 §2 明确：连续重播同一首，每次达标都计数（旧的「同曲只算一次」已废弃）。
-   * 因此上报后把累计时长清零而不是打一个"本轮已报"的永久标记 ——
-   * 这样单曲循环自动重播、手动重播同一首都能源源不断地计入。
+   * ⚠ 这里**不清零 playedMs**、也不复位标记 —— 复位只发生在 `beginPlayRound()`。
+   * 清零会让"同一轮继续播放"再次满足阈值而重复计数。
+   * 重播/切歌之所以每轮都能计数，靠的是 `beginPlayRound()` 复位标记，不是清零计时。
    */
   private reportOnce(): void {
-    if (this.roundTrackId.length === 0) {
+    if (this.roundTrackId.length === 0 || this.reportedThisCycle) {
       return;
     }
-    const songId: string = this.roundTrackId;
-    this.playedMs = 0;
-    this.reportPlayToCloud(songId);
+    this.reportedThisCycle = true;
+    this.reportPlayToCloud(this.roundTrackId);
   }
 
   /**

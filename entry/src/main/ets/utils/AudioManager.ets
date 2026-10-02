@@ -20,6 +20,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { MediaSessionManager } from './MediaSessionManager';
 import { StorageUtil } from './StorageUtil';
 import { DownloadManager } from './DownloadManager';
+import { FavoriteStore } from './FavoriteStore';
 import { PlayMode, PlayerState, TrackModel } from '../types/common';
 
 export type PlayStatusListener = (isPlaying: boolean) => void;
@@ -177,9 +178,15 @@ export class AudioManager {
   }
 
   /**
-   * 统一更新歌曲收藏状态，同步播放列表、音乐页与系统媒体会话
+   * 统一更新歌曲收藏状态，同步播放列表、音乐页与系统媒体会话。
+   *
+   * **这是全应用收藏状态的唯一汇聚点**（5 个页面 + 播控中心命令 + SongUtil 都调它），
+   * 因此在这里同步维护 `FavoriteStore` 的本地收藏集合 ——
+   * 契约 §8 第 11 条说公共列表接口的 `likeStatus` 恒为 0，红心要靠这个集合比对；
+   * 漏掉这一步的话，用户刚收藏的歌在榜单/搜索里仍是空心（要重新登录才更新）。
    */
   setLikeStatus(songId: number, status: number): void {
+    FavoriteStore.getInstance().setFavorite(songId, status === 1);
     let currentChanged: boolean = false;
     this.trackList.forEach((track: TrackModel) => {
       if (Number(track.id) === songId) {

@@ -15,10 +15,17 @@ export interface ApiResult<T> {
   data?: T;
 }
 
-/** 分页结构（对应 PageResult） */
+/**
+ * 分页结构（对应 PageResult）
+ *
+ * ⚠ `items` **可能为 null**：后端无数据时返回 `Result.success("未找到相关数据",
+ * new PageResult<>(0L, null))`，即 `data` 非 null 但 `data.items` 是 null。
+ * 类型上如实声明，访问一律走归一化函数（songItems / artistItems / ...），
+ * 直接 `.forEach` / `.length` 在 ArkTS 上会抛 TypeError。
+ */
 export interface PageData<T> {
   total: number;
-  items: T[];
+  items: T[] | null;
 }
 
 /** 歌曲（对应 SongVO） */
@@ -63,6 +70,13 @@ export interface Comment {
   replyCount?: number;
   /** 最多 2 条预览回复（createTime ASC）；非顶层项为 null；契约 §4.4 新增 */
   replies?: Comment[] | null;
+  /**
+   * **评论者**的 userId（后端 2026-10-02 晚补齐，已实测返回）。
+   * 可能为 null（用户被删过）。用于点用户名/头像跳「用户主页」。
+   *
+   * ⚠ 与 `PlaylistDetail.userId`（**歌单创建者** id，null = 官方歌单）不是一回事。
+   */
+  userId?: number | null;
 }
 
 /** 歌曲详情（对应 SongDetailVO） */
@@ -371,6 +385,12 @@ export interface TrackModel {
   url: string;
   duration: number;
   likeStatus: number;
+  /**
+   * 全站累计播放次数（对应 SongVO.playCount）。
+   * 仅供播放页展示热度用；公共列表接口的 likeStatus 恒 0，但 playCount 是可信的。
+   * 队列持久化时会一起存下来，不参与播放逻辑。
+   */
+  playCount?: number | null;
   /**
    * 已下载曲目的本地沙箱地址（`file://` 前缀）。
    * 由 AudioManager.resolveTrackUrl 在播放前按已下载清单填充；

@@ -11,7 +11,7 @@ import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
 import { FormatUtil } from '../../utils/FormatUtil';
-import { Comment, NavParams, PlaylistDetail, Song, TrackModel } from '../../types/common';
+import { NavParams, PlaylistDetail, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
@@ -86,6 +86,20 @@ struct PlaylistDetailPage {
 
   private isCollected(): boolean {
     return this.playlist !== null && this.playlist.likeStatus === 1;
+  }
+
+  /** 歌单创建者 id；0 表示官方歌单（契约 §4.3：userId 为 null） */
+  private creatorId(): number {
+    const detail: PlaylistDetail | null = this.playlist;
+    if (detail === null || detail.userId === undefined || detail.userId === null) {
+      return 0;
+    }
+    return detail.userId;
+  }
+
+  /** 创建者展示文案：官方歌单显示品牌名，用户歌单显示可点的「创建者」 */
+  private creatorLabel(): string {
+    return this.creatorId() > 0 ? '查看创建者主页' : 'ShiHua Music';
   }
 
   /**
@@ -203,6 +217,57 @@ struct PlaylistDetailPage {
     });
   }
 
+  /**
+   * 歌单内拖动排序（契约 §3.3）。
+   *
+   * 契约要求：`sortPlaylistSongs` **只对传入的 id 赋 0,1,2…**，未传入的保持原 sort_order。
+   * 因此提交时**必须传完整列表**，否则顺序会乱。
+   * 这里先在本地把数组换好位置（界面立刻响应），再把完整顺序提交上去。
+   */
+  private moveSong(from: number, to: number): void {
+    const detail: PlaylistDetail | null = this.playlist;
+    if (detail === null) {
+      return;
+    }
+    const list: Song[] = detail.songs.slice();
+    if (from < 0 || from >= list.length || to < 0 || to >= list.length || from === to) {
+      return;
+    }
+    const moved: Song = list[from];
+    list.splice(from, 1);
+    list.splice(to, 0, moved);
+    // 换引用让列表立刻重排
+    const next: PlaylistDetail = {
+      playlistId: detail.playlistId,
+      title: detail.title,
+      coverUrl: detail.coverUrl,
+      introduction: detail.introduction,
+      songs: list,
+      likeStatus: detail.likeStatus,
+      comments: detail.comments,
+      songCount: detail.songCount,
+      playCount: detail.playCount,
+      userId: detail.userId,
+      isPublic: detail.isPublic,
+      canEdit: detail.canEdit
+    };
+    this.playlist = next;
+
+    // 提交完整顺序（契约 §3.3）
+    const ids: number[] = list.map((item: Song) => item.songId);
+    ApiService.sortPlaylistSongs({ playlistId: this.playlistId, songIds: ids }).then((result) => {
+      if (result.code !== 0) {
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '排序保存失败');
+        // 失败就把服务端顺序拉回来，避免界面与后端不一致
+        this.load();
+      }
+    }).catch((error: Error) => {
+      console.warn('排序保存失败: ' + JSON.stringify(error));
+      this.toast('排序保存失败，请稍后重试');
+      this.load();
+    });
+  }
+
   private toast(message: string): void {
     try {
       this.getUIContext().getPromptAction().showToast({ message: message, duration: 1500 });
@@ -316,41 +381,6 @@ struct PlaylistDetailPage {
     }
   }
 
-  /**
-   * 点赞 / 取消点赞。
-   * 后端两个接口均已幂等，CommentVO 回填了 liked，无需客户端防重；
-   * 本地按 liked 取反更新，避免整页重载导致列表跳动。
-   */
-  private async toggleCommentLike(comment: Comment): Promise<void> {
-    if (!this.globalData.getIsLoggedIn()) {
-      NavUtil.push('pages/Login/LoginPage');
-      return;
-    }
-    const playlist: PlaylistDetail | null = this.playlist;
-    if (playlist === null) {
-      return;
-    }
-    const wasLiked: boolean = comment.liked;
-    try {
-      const result = wasLiked
-        ? await ApiService.cancelLikeComment(comment.commentId)
-        : await ApiService.likeComment(comment.commentId);
-      if (result.code === 0) {
-        playlist.comments = playlist.comments.map((item: Comment) => {
-          if (item.commentId === comment.commentId) {
-            item.liked = !wasLiked;
-            item.likeCount = Math.max(0, item.likeCount + (wasLiked ? -1 : 1));
-          }
-          return item;
-        });
-        this.playlist = playlist;
-      }
-    } catch (error) {
-      console.error('点赞操作失败: ' + JSON.stringify(error));
-    }
-  }
-
-
   pageTransition() {
     PageTransitionEnter({ duration: Motion.PAGE, curve: Curve.EaseOut })
       .opacity(0)
@@ -391,6 +421,15 @@ struct PlaylistDetailPage {
                   .height(220)
               }
             } else {
+              if (this.canEdit() && this.playlist.songs.length > 1) {
+                ListItem() {
+                  Text('长按歌曲可拖动调整顺序')
+                    .fontSize(ThemeUtil.getFontSize('xs'))
+                    .fontColor(ThemeUtil.getColor('textHint'))
+                    .width('100%')
+                    .padding({ left: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
+                }
+              }
               ForEach(this.playlist.songs, (song: Song, index: number) => {
                 ListItem() {
                   Row() {
@@ -416,6 +455,12 @@ struct PlaylistDetailPage {
                   .width('100%')
                 }
               }, (song: Song) => song.songId.toString())
+                // 长按拖动排序（契约 §3.3）：只在可编辑的歌单上启用
+                .onMove((from: number, to: number) => {
+                  if (this.canEdit()) {
+                    this.moveSong(from, to);
+                  }
+                })
             }
           } else {
             ListItem() {
@@ -566,10 +611,27 @@ struct PlaylistDetailPage {
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-          Text('ShiHua Music')
-            .fontSize(ThemeUtil.getFontSize('xs'))
-            .fontColor(ThemeUtil.getColor('textHint'))
-            .margin({ top: ThemeUtil.getSpacing('sm') })
+          // 创建者可点进用户主页；官方歌单 userId 为 null（契约 §4.3）→ 只显示不可点
+          Row({ space: 4 }) {
+            Text(this.creatorLabel())
+              .fontSize(ThemeUtil.getFontSize('xs'))
+              .fontColor(this.creatorId() > 0
+                ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textHint'))
+            if (this.creatorId() > 0) {
+              Image($r('app.media.arrow_right'))
+                .width(11)
+                .height(11)
+                .opacity(0.8)
+            }
+          }
+          .margin({ top: ThemeUtil.getSpacing('sm') })
+          .onClick(() => {
+            const uid: number = this.creatorId();
+            if (uid > 0) {
+              NavUtil.push('pages/UserProfile/UserProfilePage', { userId: uid });
+            }
+          })
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
 
           Row({ space: 6 }) {
             Text(this.playlist !== null ? this.playlist.songs.length.toString() + ' 首歌曲' : '')
@@ -725,51 +787,4 @@ struct PlaylistDetailPage {
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
   }
 
-  @Builder
-  private commentItem(comment: Comment) {
-    Row() {
-      Image(SafeUtil.image(comment.userAvatar, $r('app.media.default_avatar')))
-        .width(40)
-        .height(40)
-        .borderRadius(ThemeUtil.getBorderRadius('full'))
-        .objectFit(ImageFit.Cover)
-        .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
-
-      Column() {
-        Text(comment.username)
-          .fontSize(ThemeUtil.getFontSize('sm'))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(ThemeUtil.getColor('textSecondary'))
-        Text(comment.content)
-          .fontSize(ThemeUtil.getFontSize('sm'))
-          .fontColor(ThemeUtil.getColor('textPrimary'))
-          .margin({ top: 5 })
-        Row() {
-          Text(FormatUtil.formatDateTimeText(comment.createTime))
-            .fontSize(ThemeUtil.getFontSize('xs'))
-            .fontColor(ThemeUtil.getColor('textHint'))
-          Blank()
-          Row({ space: 4 }) {
-            SymbolGlyph(comment.liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-              .fontSize(14)
-              .fontColor([comment.liked
-                ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint')])
-            Text(comment.likeCount.toString())
-              .fontSize(ThemeUtil.getFontSize('xs'))
-              .fontColor(comment.liked
-                ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
-          }
-          .onClick(() => this.toggleCommentLike(comment))
-          .clickEffect({ level: ClickEffectLevel.LIGHT })
-        }
-        .width('100%')
-        .margin({ top: 6 })
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-      .margin({ left: ThemeUtil.getSpacing('sm') })
-    }
-    .width('100%')
-    .padding(ThemeUtil.getSpacing('md'))
-  }
 }

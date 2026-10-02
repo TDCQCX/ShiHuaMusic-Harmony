@@ -386,19 +386,25 @@ def run_checks(base):
           '有 fallback 分支（无频谱时调 barHeight 模拟）' if has_fallback else '缺少回退模拟实现')
 
     # 契约 §4.3：歌单可编辑性一律用接口的 canEdit，不得自己比对 userId。
-    # 只看**页面与组件**：types/common.ets 的字段声明、ApiService 的路由参数
-    # 里出现 userId 都是正常的。
+    # 判据收紧到**权限判断方法体内部**：页面上用 userId 做别的事
+    # （例如"查看创建者主页"的跳转入口）是合法的，不该被这条拦住。
     canedit_bad = []
     for f in files:
         if not (f.startswith('entry/src/main/ets/pages/') or f.startswith('entry/src/main/ets/components/')):
             continue
-        if 'canEdit' not in src[f]:
+        text = src[f]
+        if 'canEdit' not in text:
             continue
-        for i, line in enumerate(src[f].splitlines(), 1):
-            if 'userId' in line and 'canEdit' not in line and not line.strip().startswith('//'):
-                canedit_bad.append(f'{f}:{i}')
+        # 抓 canEdit 判定方法体：形如 `... canEdit(): boolean { ... }`
+        for m in re.finditer(r'canEdit\(\)\s*:\s*boolean\s*\{([\s\S]{0,400}?)\n  \}', text):
+            body = m.group(1)
+            body_code = '\n'.join(ln for ln in body.splitlines()
+                                  if not ln.strip().startswith('//'))
+            if 'userId' in body_code:
+                line_no = text[:m.start()].count('\n') + 1
+                canedit_bad.append(f'{f}:{line_no}')
     check('K5 歌单编辑权限用 canEdit，不自己比对 userId（契约 §4.3）',
-          not canedit_bad, '; '.join(canedit_bad) or '页面里未发现用 userId 自行判断权限')
+          not canedit_bad, '; '.join(canedit_bad) or '权限判定仅用 canEdit（userId 仅用于跳转等其它用途）')
 
     # 契约 §4.4：评论两层结构 → 顶层判定必须看 parentId（回复的回复挂顶层祖先）
     cs = src.get('entry/src/main/ets/components/CommentSection.ets', '')
@@ -477,14 +483,38 @@ def run_checks(base):
           tick_driven,
           'uiTick 计数器已在 build 中显式读取' if tick_driven else '缺少版本号驱动，展开/点赞可能不刷新')
 
-    # L4 上报后的计时必须清零以开启下一周期（否则重播同一首不再计数，违背契约 §2）
-    # 注意：函数体里有嵌套的 `}`，不能用 [^}] 限定，改用非贪婪的任意字符
-    report_resets = re.search(
-        r'private reportOnce\(\)[\s\S]{0,400}?this\.playedMs\s*=\s*0', gdm) is not None
-    no_permanent_flag = 'reportedThisRound' not in gdm
-    check('L4 上报后重置计时以支持重播计数（契约 §2）',
-          report_resets and no_permanent_flag,
-          f'playedMs 清零={report_resets} / 无"本轮已报"永久标记={no_permanent_flag}')
+    # L4 一次播放只上报一次：必须有"本轮已报"标记，且该标记只在 beginPlayRound 复位。
+    #
+    # ⚠ 这条规则曾经方向写反（要求"上报后清零 playedMs + 禁止任何已报标记"），
+    # 结果把"每 30 秒重复计数"这个 bug 锁成了必须满足 —— 门禁全绿反而掩盖了它
+    # （后端审计 2026-10-02 抓出：318 秒的歌会被计约 10 次）。
+    # 教训：**修 bug 必须同时修规则**，否则下次改回去门禁也不会喊。
+    #
+    # 判定依据（三条都要满足）：
+    #   a) 声明了 reportedThisCycle 标记
+    #   b) beginPlayRound 里把它复位（重播/切歌才开新一轮）
+    #   c) reportOnce 里先查标记再置位（保证幂等）
+    has_cycle_flag = re.search(r'private\s+reportedThisCycle\s*:\s*boolean', gdm) is not None
+    reset_in_begin = re.search(
+        r'private beginPlayRound\([^)]*\)[\s\S]{0,300}?this\.reportedThisCycle\s*=\s*false', gdm) is not None
+    guard_in_report = re.search(
+        r'private reportOnce\(\)[\s\S]{0,400}?this\.reportedThisCycle\s*=\s*true', gdm) is not None
+    # 上报路径里不得再清零 playedMs（那正是重复计数的根因）
+    no_reset_in_report = re.search(
+        r'private reportOnce\(\)[\s\S]{0,400}?this\.playedMs\s*=\s*0', gdm) is None
+    check('L4 一次播放只上报一次（标记只在 beginPlayRound 复位）',
+          has_cycle_flag and reset_in_begin and guard_in_report and no_reset_in_report,
+          f'有标记={has_cycle_flag} / begin 复位={reset_in_begin}'
+          f' / report 置位={guard_in_report} / report 内未清零={no_reset_in_report}')
+
+    # L4b 重播必须能开新一轮：单曲循环走 seekTo(0)+restartCurrent()，不发 onTrackChange，
+    # 因此需要在进度里识别"位置回落到开头"并 beginPlayRound，否则第二圈不计数。
+    replay_detected = re.search(
+        r'delta <= 0 && this\.lastProgressMs > 1000 && currentTime < 1000[\s\S]{0,200}?beginPlayRound',
+        gdm) is not None
+    check('L4b 识别"回到开头"以开启新一轮（单曲循环每圈都计数）',
+          replay_detected,
+          '已识别进度回落并 beginPlayRound' if replay_detected else '缺少重播识别，单曲循环第二圈不计数')
 
     # L5 只有真换歌才重置计时：notifyTrack 有 3 个触发点，无条件重置会让收藏操作清零计时
     guarded_reset = re.search(r'onTrackChanged\(track: TrackModel\)[^}]{0,200}if \(track\.id !== this\.roundTrackId\)', gdm, re.S) is not None
@@ -554,6 +584,54 @@ def run_checks(base):
     check('L10 评论父刷新时失效展开缓存（避免显示过期回复）',
           invalidates_cache,
           'onCommentsChanged 内已清 repliesMap' if invalidates_cache else '刷新后仍用旧回复缓存')
+
+    # L11 公共列表的红心必须走本地收藏集合（契约 §8 第 11 条）。
+    # 这些接口返回的 likeStatus 恒为 0，直接用它会让红心永远是空心。
+    song_row = src.get('entry/src/main/ets/components/SongRow.ets', '')
+    uses_store = re.search(r'FavoriteStore\.getInstance\(\)\.isFavorite\(', song_row) is not None
+    no_raw_like = re.search(r'this\.song\.likeStatus === 1 \? \$r\(\'sys\.symbol\.heart_fill\'\)', song_row) is None
+    check('L11 红心走 FavoriteStore 而非裸 likeStatus（契约 §8 第 11 条）',
+          uses_store and no_raw_like,
+          f'用 FavoriteStore={uses_store} / 无裸 likeStatus 渲染={no_raw_like}')
+
+    # L12 所有收藏入口必须经过 setLikeStatus（它是维护收藏集合的唯一汇聚点）
+    favorite_store = src.get('entry/src/main/ets/utils/FavoriteStore.ets', '')
+    store_maintained = 'setFavorite' in favorite_store
+    audio_src = src.get('entry/src/main/ets/utils/AudioManager.ets', '')
+    audio_maintains = re.search(
+        r'setLikeStatus\(songId: number, status: number\)[\s\S]{0,300}?FavoriteStore\.getInstance\(\)\.setFavorite',
+        audio_src) is not None
+    check('L12 收藏集合在 setLikeStatus 统一维护（唯一汇聚点）',
+          store_maintained and audio_maintains,
+          f'FavoriteStore 有 setFavorite={store_maintained} / setLikeStatus 内维护={audio_maintains}')
+
+    # L13 UserProfilePage 必须有可达入口（曾经零调用 → 页面白做）。
+    # 两个入口分别校验：评论区点用户名/头像、歌单详情点创建者。
+    # 只查"总共有入口"是不够的 —— 少一个入口时总数仍 >0，会漏报。
+    entry_comment = re.search(
+        r"NavUtil\.push\('pages/UserProfile/UserProfilePage'", cs) is not None
+    pld = src.get('entry/src/main/ets/pages/PlaylistDetail/PlaylistDetailPage.ets', '')
+    entry_playlist = re.search(
+        r"NavUtil\.push\('pages/UserProfile/UserProfilePage'", pld) is not None
+    check('L13 UserProfilePage 两个入口都在（评论 + 歌单创建者）',
+          entry_comment and entry_playlist,
+          f'评论入口={entry_comment} / 歌单入口={entry_playlist}')
+
+    # L14 已封装的契约端点不得"零调用"（封装了就要接线，否则白做）
+    api_src_full = src.get('entry/src/main/ets/api/ApiService.ets', '')
+    api_methods = re.findall(r'static (\w+)\(', api_src_full)
+    non_api_src = '\n'.join(v for k, v in src.items()
+                            if not k.endswith('api/ApiService.ets'))
+    unwired = [m for m in api_methods
+               if re.search(r'ApiService\.' + re.escape(m) + r'\b', non_api_src) is None]
+    # 允许的例外：留给后续用的批量接口 / 已由详情代替的轻量接口 / 上传类
+    allowed_unwired = {'getSongsByIds', 'getPlaylistStatus', 'updateMyPlaylistCover',
+                       'getRandomArtists', 'getPlayHistoryCount', 'getStylesBySong',
+                       'getSongLyric'}
+    unexpected = sorted(set(unwired) - allowed_unwired)
+    check('L14 契约端点无"意外零调用"（封装即接线）',
+          not unexpected,
+          '; '.join(unexpected) or f'{len(allowed_unwired)} 个已登记的例外之外无零调用')
 
     # ---- P 仓库卫生 ----
     try:

@@ -12,6 +12,7 @@ import { NavUtil } from '../utils/NavUtil';
 import { ApiService } from '../api/ApiService';
 import { AudioManager } from '../utils/AudioManager';
 import { DownloadManager } from '../utils/DownloadManager';
+import { FavoriteStore } from '../utils/FavoriteStore';
 import { GlobalDataManager } from '../utils/GlobalDataManager';
 import { TrackMapper } from '../utils/TrackMapper';
 import { Playlist, Song, TrackModel, playlistItems } from '../types/common';
@@ -28,12 +29,29 @@ export struct SongRow {
   @State entered: boolean = false;
   /** 该曲是否已下载（离线可用） */
   @State downloaded: boolean = false;
+  /**
+   * 下载进度百分比：< 0 表示未在下载，>= 0 显示「下载中 N%」。
+   * 用负数而不是单靠 0 —— 0% 本身是合法的进度值。
+   */
+  @State downloadPercent: number = -1;
 
   onPlay?: (song: Song, index: number) => void;
   onLike?: (song: Song) => void;
 
   /** 播放入口 */
   private enterTimer: number = -1;
+
+  /**
+   * 收藏状态：**本地集合优先**。
+   *
+   * 契约 §8 第 11 条：公共列表接口（getHotSongs / getNewSongs / getPlayRank /
+   * getSongsByStyle / globalSearch / getSimilarSongs / getRandomSongs）的
+   * `likeStatus` **恒为 0**（后端有意不掺用户维度）。直接用它会让红心永远是空心，
+   * 所以以 FavoriteStore 的收藏 id 集合为准，服务端回填的 likeStatus === 1 也认。
+   */
+  private isLiked(): boolean {
+    return FavoriteStore.getInstance().isFavorite(this.song.songId, this.song.likeStatus);
+  }
 
   /**
    * 热度文案（契约 §4.1 的 playCount）。
@@ -174,15 +192,28 @@ export struct SongRow {
       this.toast('该歌曲暂无可下载的音频地址');
       return;
     }
-    this.toast('已开始下载');
+    if (manager.isDownloaded(this.song.songId)) {
+      this.downloaded = true;
+      this.toast('这首歌已经下载过了');
+      return;
+    }
+    if (manager.isDownloading(this.song.songId)) {
+      this.toast('正在下载中，请稍候');
+      return;
+    }
+    // 行内显示进度：0 表示还没开始，>0 显示百分比
+    this.downloadPercent = 0;
     manager.download(this.song.songId, SafeUtil.text(this.song.audioUrl), this.song.songName,
-      this.song.artistName, SafeUtil.text(this.song.coverUrl)).then((record) => {
+      this.song.artistName, SafeUtil.text(this.song.coverUrl),
+      (received: number, total: number) => {
+        if (total > 0) {
+          this.downloadPercent = Math.min(100, Math.floor(received * 100 / total));
+        }
+      }).then((record) => {
+      this.downloadPercent = -1;
       this.downloaded = record !== null;
       if (record !== null) {
         this.toast('下载完成，下次播放将使用本地文件');
-      } else if (manager.isDownloading(this.song.songId)) {
-        // 正在下载中（重复点击）—— 不要报成"失败"
-        this.toast('正在下载中，请稍候');
       } else {
         this.toast('下载失败，请稍后重试');
       }
@@ -263,9 +294,9 @@ export struct SongRow {
       .alignItems(HorizontalAlign.Start)
 
       if (this.showLike) {
-        SymbolGlyph(this.song.likeStatus === 1 ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+        SymbolGlyph(this.isLiked() ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
           .fontSize(20)
-          .fontColor([this.song.likeStatus === 1 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint')])
+          .fontColor([this.isLiked() ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint')])
           .padding(6)
           .onClick(() => {
             if (this.onLike) {
@@ -278,6 +309,12 @@ export struct SongRow {
         SymbolGlyph($r('sys.symbol.checkmark_circle'))
           .fontSize(14)
           .fontColor([ThemeUtil.getColor('success')])
+          .margin({ right: 4 })
+      } else if (this.downloadPercent >= 0) {
+        // 下载中：行内显示百分比，让用户知道在动
+        Text(this.downloadPercent.toString() + '%')
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('primary'))
           .margin({ right: 4 })
       }
 

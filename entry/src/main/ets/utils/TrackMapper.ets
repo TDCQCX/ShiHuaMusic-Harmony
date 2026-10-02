@@ -24,7 +24,9 @@ export class TrackMapper {
       cover: HttpUtil.mediaUrl(song.coverUrl, true),
       url: HttpUtil.mediaUrl(song.audioUrl, false),
       duration: isNaN(seconds) ? 0 : Math.round(seconds * 1000),
-      likeStatus: song.likeStatus ?? 0
+      likeStatus: song.likeStatus ?? 0,
+      // 热度带进播放器，供播放页展示（契约 §4.1）
+      playCount: song.playCount ?? 0
     };
     return track;
   }
@@ -49,7 +51,8 @@ export class TrackMapper {
       cover: HttpUtil.mediaUrl(item.coverUrl, true),
       url: HttpUtil.mediaUrl(item.audioUrl, false),
       duration: isNaN(seconds) ? 0 : Math.round(seconds * 1000),
-      likeStatus: item.likeStatus ?? 0
+      likeStatus: item.likeStatus ?? 0,
+      playCount: item.playCount ?? 0
     };
     return track;
   }

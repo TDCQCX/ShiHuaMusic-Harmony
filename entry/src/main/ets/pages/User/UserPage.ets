@@ -10,7 +10,7 @@ import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { HttpUtil } from '../../utils/HttpUtil';
-import { UserInfo } from '../../types/common';
+import { UserInfo, UserStats } from '../../types/common';
 import { TabManager } from '../../utils/TabManager';
 
 /** 主题模式选项 */
@@ -26,6 +26,8 @@ export struct UserPage {
   @StorageLink('themeVersion') themeVersion: number = 0;
   @State isLoggedIn: boolean = false;
   @State userInfo: UserInfo | null = null;
+  /** 我的统计（契约 §3.8）；未登录或失败时为 null */
+  @State stats: UserStats | null = null;
   @State showThemeDialog: boolean = false;
   @State showServerDialog: boolean = false;
   @State currentTheme: ThemeType = ThemeType.AUTO;
@@ -78,6 +80,25 @@ export struct UserPage {
       const valid: boolean = await this.globalData.checkLoginStatus();
       this.isLoggedIn = valid;
       this.userInfo = this.globalData.getUserInfo();
+      if (valid) {
+        this.loadStats();
+      }
+    }
+  }
+
+  /**
+   * 我的统计（契约 §3.8 的 /user/getUserStats）。
+   * 用于在用户卡上显示「收藏 / 评论 / 播放」三个数字，点进听歌统计页。
+   * 失败静默 —— 统计是增强信息，拿不到就不显示，不影响主流程。
+   */
+  private async loadStats(): Promise<void> {
+    try {
+      const result = await ApiService.getUserStats();
+      if (result.code === 0 && result.data) {
+        this.stats = result.data;
+      }
+    } catch (error) {
+      console.warn('加载我的统计失败: ' + JSON.stringify(error));
     }
   }
 
@@ -335,6 +356,40 @@ export struct UserPage {
       }
     })
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+
+    // 我的统计（契约 §3.8 getUserStats）：点一下进听歌统计页
+    if (this.isLoggedIn && this.stats !== null) {
+      Row() {
+        this.statCell(this.stats.favoriteCount, '收藏')
+        this.statCell(this.stats.commentCount, '评论')
+        this.statCell(this.stats.totalPlayCount, '播放')
+      }
+      .width('100%')
+      .padding({ top: ThemeUtil.getSpacing('md'), bottom: ThemeUtil.getSpacing('sm') })
+      .backgroundColor(ThemeUtil.getColor('surface'))
+      .borderRadius(ThemeUtil.getBorderRadius('lg'))
+      .shadow(ThemeUtil.elevation(1))
+      .margin({ top: ThemeUtil.getSpacing('sm') })
+      .onClick(() => NavUtil.push('pages/ListenStats/ListenStatsPage'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT })
+    }
+  }
+
+  /** 统计单元格：数值 + 标签 */
+  @Builder
+  private statCell(value: number, label: string) {
+    Column() {
+      Text(value.toString())
+        .fontSize(ThemeUtil.getFontSize('lg'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeUtil.getColor('primary'))
+      Text(label)
+        .fontSize(ThemeUtil.getFontSize('xs'))
+        .fontColor(ThemeUtil.getColor('textHint'))
+        .margin({ top: 4 })
+    }
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
   }
 
   @Builder

@@ -1,5 +1,5 @@
 {
-  "ets_file_count": 63,
+  "ets_file_count": 64,
   "known_files": [
     "entry/src/main/ets/api/ApiService.ets",
     "entry/src/main/ets/components/BottomPlayer.ets",
@@ -47,6 +47,7 @@
     "entry/src/main/ets/utils/AudioDeviceWatcher.ets",
     "entry/src/main/ets/utils/AudioManager.ets",
     "entry/src/main/ets/utils/DownloadManager.ets",
+    "entry/src/main/ets/utils/FavoriteStore.ets",
     "entry/src/main/ets/utils/FormatUtil.ets",
     "entry/src/main/ets/utils/GlobalDataManager.ets",
     "entry/src/main/ets/utils/HttpUtil.ets",

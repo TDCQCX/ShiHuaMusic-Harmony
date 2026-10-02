@@ -191,7 +191,7 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80      # 稍�
 | 关 | 工具 | 作用 | 判定 |
 | --- | --- | --- | --- |
 | 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 14 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器风险规则正例全抓/负例全放过、源码指纹算法可重复、新鲜度判断该报警时报警 | 必须 `0` |
-| 2/4 | `tools/verify.py --json` | **静态基准校验 25 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
+| 2/4 | `tools/verify.py --json` | **静态基准校验 36 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位） + **L1~L10 响应式与健壮性**（@State 同引用回写、非空断言、评论区版本号驱动、一次播放只报一次、重播识别、频谱缓存上限与释放、下载等待兜底、分页回退、未用导入、父刷新失效缓存）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
 | 3/4 | hvigorw `assembleHap` | 编译构建 | 必须 `BUILD SUCCESSFUL` + `HVIGOR_EXIT=0` |
 | 4/4 | `tools/audit.py --out` | **改动审计**：比对源码指纹 → 改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
 
@@ -312,14 +312,17 @@ onError / offError            (message: string)             播放失败（界�
 
 **`notifyTrack` 只有 3 个触发点**（改与轨道相关的逻辑必须知道这个）：
 
-| 行 | 所在方法 | 含义 |
-| --- | --- | --- |
-| 230 | `play()` | **播放真正开始后**（`await avPlayer.play()` + 等状态成功之后） |
-| 115 | `clearAllLikeStatus()` | 退出登录清收藏态，**不是播放** |
-| 184 | `setLikeStatus()` | 收藏态刷新，**不是播放** |
+| 所在方法 | 含义 |
+| --- | --- |
+| `play()` | **播放真正开始后**（`await avPlayer.play()` + 等状态成功之后） |
+| `clearAllLikeStatus()` | 退出登录清收藏态，**不是播放** |
+| `setLikeStatus()` | 收藏态刷新，**不是播放** |
 
-→ 结论：**`onTrackChange` 不等于「播了一首歌」**。第 115/184 行是元数据刷新。
-需要「真实播放」语义时必须额外去重（见第 5.2 节与 7.7 节）。
+> ⚠ 这里**刻意不写行号**：本文件改过几轮后行号已漂移多次（曾记 230/115/184，实际是 253/128/203）。
+> 引用时请用「方法名 + 文件名」，行号必然过期。
+
+→ 结论：**`onTrackChange` 不等于「播了一首歌」**。后两者是元数据刷新。
+需要「真实播放」语义时必须额外去重（见第 4.4 节的播放上报与 7.5）。
 
 **切歌入口 → 都汇聚到 `play()` → `notifyTrack`**（因此覆盖全部切歌路径）：
 
@@ -591,23 +594,31 @@ ArkTS 上 `null.forEach` / `null.length` **直接抛 TypeError**（搜索/筛选
 
 #### 7.5 `notifyTrack` 有 3 个触发点，`onTrackChange` != 「播了一首歌」
 
-见 4.3 的表。第 115 行（`clearAllLikeStatus`，退出登录时）与第 184 行（`setLikeStatus`，
-刷新收藏态时）**都会发 `onTrackChange`，但那不是播放**。
+见 4.3 的表。`clearAllLikeStatus()`（退出登录）与 `setLikeStatus()`（收藏态刷新）
+**都会发 `onTrackChange`，但那不是播放**。
 
 → 任何挂在 `onTrackChange` 上的副作用（例如历史上报）都必须自己去重，
 否则「收藏一首歌」或「退出登录」都会被误记成一次播放。
-现有实现用 `GlobalDataManager.lastReportedSongId` 折叠（`GlobalDataManager.ets` 约 255 行）。
+现有实现**不在 trackChange 上做上报**：上报挂在 `onProgress` 的累计时长上
+（`GlobalDataManager.onPlaybackProgress`），本地历史才挂 trackChange。
 
 ### 乙类 · 语义陷阱
 
-#### 7.6.1 播放历史的「去重」与「playCount 递增」是有取舍的，当前实现选了前者
+#### 7.6.1 播放上报口径：一次播放只计一次，重播每次达标都计
 
-现状：`lastReportedSongId` 只在**切到不同歌**时才上报。因此
-「手动反复重播同一首歌」→ `playCount` **不会继续涨**。
-这是当时按明确要求选的取舍，不是 bug。
+**当前实现（契约 §2，2026-10-02）**：`GlobalDataManager` 用
+`reportedThisCycle` 标记保证**一次播放只上报一次**，标记只在
+`beginPlayRound()`（真换歌 / 进度回落到开头）里复位 ——
+因此**手动重播、单曲循环第二圈都会重新计数**。
 
-如果需要「真实播放次数」语义，把 `reportPlayOnce` 从「字段比对」换成「时间窗防抖」
-（同一 id 在约 1 秒内只报一次）即可兼顾。**改动前请先确认用户要哪种语义。**
+> ⚠ 这里踩过两次相反的坑，改这块前务必读完：
+> 1. **先**用「`lastReportedSongId` 字段比对」去重 → 反复重播同一首**不计数**（旧语义）；
+> 2. **再**改成「上报后清零 `playedMs`、不打标记」→ **同一轮里每累计 30 秒又报一次**，
+>    一首 318 秒的歌被计约 10 次，把 `play_count` 放大 10 倍（后端审计抓出）。
+>
+> 正确做法是**两者都要**：既要有"本轮已报"标记（防同一轮重复），
+> 又要在真正开新一轮时复位（保重播计数）。
+> `tools/verify.py` 的 **L4 / L4b** 就是照这个写的，别再改回去。
 
 #### 7.6.2 `CommentVO.liked` 是「当前用户是否已赞」，不是计数
 
@@ -837,20 +848,31 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 | `/song/getHotSongs`、`/song/getNewSongs`、`/song/getPlayRank` | 真榜单（热/新/日/周/总） | `RankPage` |
 | `/song/reportPlay`（匿名）、`/history/recordPlay` | 播放上报双通道（30 秒口径） | `GlobalDataManager` |
 | `/history/getRecentFrequent`、`/user/getListenRank` | 最近常听 / 听歌排行 | `ListenStatsPage` |
-| `/user/getListenReport`、`/user/getUserStats` | 听歌报告 | `ListenStatsPage` |
-| `/user/getUserProfile/{id}` | 用户主页（不含 email/phone） | `UserProfilePage` |
-| `/album/getAllAlbums`、`/album/getAlbumDetail/{id}`、`/album/getArtistAlbums/{id}` | 专辑维度 | `AlbumListPage` / `AlbumDetailPage` |
+| `/user/getListenReport` | 听歌报告（周/月/年） | `ListenStatsPage` |
+| `/user/getUserStats` | 我的统计（收藏/评论/播放三个数字） | `UserPage` 用户卡 → 点进 `ListenStatsPage` |
+| `/user/getUserProfile/{id}` | 用户主页（不含 email/phone） | `UserProfilePage`（入口：评论用户名/头像、歌单创建者） |
+| `/album/getAllAlbums`、`/album/getAlbumDetail/{id}` | 专辑列表 / 详情 | `AlbumListPage` / `AlbumDetailPage` |
+| `/album/getArtistAlbums/{artistId}` | 某歌手的专辑 | `AlbumListPage`（从歌手详情按 `artistId` 进入） |
 | `/genre/getSongsByStyle` | 风格浏览 | `StylePage` |
 | `/song/getRandomSongs` | 随便听听（首页入口） | `IndexPage` |
 | `/song/getSimilarSongs/{id}` | 相似推荐 | `PlayDetailPage` 抽屉 |
 | `/song/getSpectrum/{id}` | 真实频谱（失败回退模拟） | `SpectrumUtil` + `PlayDetailPage` |
 | `/search/getHotKeywords`、`/search/globalSearch` | 热门搜索词 / 四类搜索 | `SearchPage` |
 | `/comment/getCommentReplies/{id}` | 查看全部回复 | `CommentSection` |
+| `/favorite/getFavoriteSongs` | 建立本地收藏集合（公共列表红心比对） | `FavoriteStore` |
 | `/playlist/getMyPlaylists` 等 8 个 | 用户歌单增删改查 + 加歌/移歌/排序 | `MyPlaylistsPage` / `PlaylistDetailPage` / `SongRow` |
+| `/playlist/sortPlaylistSongs` | 歌单内拖动排序（**传完整顺序**） | `PlaylistDetailPage.moveSong()` |
 
-**未接入的契约端点**（已登记但页面暂时用不到，不是坏了）：
-`/song/getSongsByIds`（批量取歌，恢复队列时可用）、`/playlist/sortPlaylistSongs`
-（歌单内拖动排序，需要额外 UI）、`/playlist/getPlaylistStatus`（详情已带 `canEdit`，无需单独调）。
+**未接入的契约端点**（已登记但暂时用不到，不是坏了）：
+`/song/getSongsByIds`（批量取歌，恢复队列时可用）、
+`/playlist/getPlaylistStatus`（详情已带 `canEdit`，无需单独调）、
+`PATCH /playlist/updateMyPlaylistCover`（歌单封面上传，需要 multipart UI）。
+
+**⚠ 公共列表的红心不能信服务端**（契约 §8 第 11 条）：
+`getHotSongs` / `getNewSongs` / `getPlayRank` / `getSongsByStyle` / `globalSearch` /
+`getSimilarSongs` / `getRandomSongs` 返回的 `likeStatus` **恒为 0**。
+红心状态一律走 `FavoriteStore`（登录后拉一次 `/favorite/getFavoriteSongs` 建集合，
+收藏/取消时由 `AudioManager.setLikeStatus()` 维护 —— 那是全应用收藏的唯一汇聚点）。
 
 **HTTP 方法注意**：鸿蒙 `@ohos.net.http` 的 `RequestMethod` **不含 PATCH**，
 因此 `HttpUtil` 把 PATCH 走 `@kit.RemoteCommunicationKit`（rcp）发送。
@@ -862,7 +884,7 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 
 ## 9. 导航与路由
 
-- 路由表：`entry/src/main/resources/base/profile/main_pages.json`（**20 条**）。
+- 路由表：`entry/src/main/resources/base/profile/main_pages.json`（**26 条**）。
 - **新增页面必须同时做两件事**：① 文件加 `@Entry`；② 把路径写进 `main_pages.json`。
   漏第 ② 步的表现是跳转静默失败（不崩、不报错）。
 - 现在路由表与文件**完全一致**（无孤儿、无漏注册）——请保持。
@@ -913,7 +935,7 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 
 本文基线：
 
-- 提交：`c63509e`（增量批次 1 落地后）
+- 提交：`f435265`（批次 2 落地后；本文件的后续订正见 11.5）
 - **契约来源**：`D:\WorkCode\Code\QiMo\增量开发计划\CONTRACT-FROZEN.md`
   （2026-10-02 冻结，88 → 137 个端点）。**遇到契约与本端实现不一致时，
   先反馈给后端会话，不要各自打补丁。**
@@ -972,7 +994,7 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 - 接口路径与请求方法与后端 Controller 一致（68 个路径全在契约登记内）。
 - `notifyTrack` 的 3 个触发点位置。
 - 归约后的代码统计（文件数、动效计数、持久化键清单等）。
-- **`tools/verify.py` 的 34 项检查对当前工作区全部通过**，
+- **`tools/verify.py` 的 36 项检查对当前工作区全部通过**，
   且 `tools/selftest.py` 用 23 个「故意破坏」用例证明这些检查在被破坏时确实会失败（见 3.5）。
 
 **本轮新增的、仍需真机确认的**（静态核对 API 签名不足以证明行为正确）：
@@ -1033,7 +1055,7 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 | --- | --- | --- | --- |
 | 搜索的单一 type 分页 | §3.5 说 type 为单值时返回 `PageResult`，items 元素类型随 type 变化 | **只接 `type=all`**（每组 10 条），未接单一 type 分页 | ArkTS 不支持泛型方法，为 4 种 type 各写一个方法收益低；`type=all` 已能满足"边输边搜" |
 | `getSongsByIds` | §3.7 提供批量取歌 | 已封装但未接入 | 当前队列恢复走本地持久化，暂无使用场景 |
-| 歌单内拖动排序 | §3.3 提供 `sortPlaylistSongs` | 已封装但未接 UI | 需要额外的排序交互设计，本轮先保功能闭环 |
+| ~~歌单内拖动排序~~ | §3.3 提供 `sortPlaylistSongs` | **已接线**：`PlaylistDetailPage.moveSong()` 拖动排序，提交完整顺序 | 后端审计指出零调用后补齐 |
 | 分享内容 | 计划 ㉔ 说"分享到第三方" | 分享**文本**（歌名+歌手+专辑），不带链接 | 后端没有 Web 端歌曲页，编一个地址会误导用户 |
 | 歌单封面上传 | §3.3 提供 `PATCH /playlist/updateMyPlaylistCover` | **未接入** | 需要 multipart 上传 UI；新建歌单可先用默认封面 |
 | 听歌报告时长卡片 | §8 说 `totalDuration` 恒为 0 | **不显示该卡片** | 按契约建议处理，避免长期显示 0 |
@@ -1051,7 +1073,7 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 | --- | --- | --- | --- |
 | 1 | 评论区 `comments` 是 `@Prop`（值拷贝），点赞/展开只改数据对象；而 `ForEach` 的 key 是 commentId，**key 不变不会重建子组件** | 点赞后心形与数字不变、点「查看全部回复」没反应、回复输入框不出现 —— 整块交互看起来"点了没用" | L3 |
 | 2 | `onTrackChanged` 无条件重置播放计时，而 `notifyTrack` 有 3 个触发点（含**收藏态刷新**） | 在第 25 秒点一下红心就把计时清零，反复点收藏能让这首歌**永远不计数** | L5 |
-| 3 | 上报用 `reportedThisRound` 做「本轮已报」的永久标记 | 单曲循环自动重播走 `restartCurrent()`（不发 notifyTrack），标记不复位 → **重播同一首永不再计数**，违背契约 §2 | L4 |
+| 3 | 上报用 `reportedThisRound` 做「本轮已报」的永久标记 | 单曲循环自动重播走 `restartCurrent()`（不发 notifyTrack），标记不复位 → **重播同一首永不再计数**，违背契约 §2 | L4b |
 | 4 | `submitReply` 先 `closeReply()` 再读 `replyTargetId` | 读到的恒为 0，回复后自动展开失效、展开标记与缓存不一致 | — |
 | 5 | 「查看全部 N 条回复」只拉第 1 页（20 条） | 回复超 20 条时看不到全部，与文案不符 | — |
 | 6 | `AlbumDetailPage` 用 `album.songs = ...; this.album = album` 回写 | 同引用赋值，@State 判定无变化 → 收藏图标不刷新 | L1 |
@@ -1064,6 +1086,30 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 | 13 | `initialize()` 先置 `initialized=true` 再 await | 中途抛错则基础设施永久缺失且不再重试 | — |
 | 14 | 未使用的导入（5 处） | 编译期能过，属明显疏漏 | L9 |
 
+### 11.6 后端第三轮审计的修复（2026-10-02 晚）
+
+后端会话对这 34 项全绿的状态又做了一轮独立审计，抓到 **1 个 BLOCK 回归 + 1 个 BLOCK 缺口**。
+最值得记住的是第一条 —— 它说明**门禁全绿不等于正确**。
+
+| # | 严重度 | 问题 | 处理 |
+| --- | --- | --- | --- |
+| 1 | **BLOCK** | **播放上报每 30 秒重复计数**：第 11.5 节第 3 条"修过头了" —— 改成「上报后清零 `playedMs` 且不打标记」，导致同一轮里每累计 30 秒又满足阈值再报一次。318 秒的歌被计约 10 次，`play_count` 被放大 10 倍，污染热度榜/日周榜/听歌报告 | 见下 |
+| — | **BLOCK（同源）** | **`tools/verify.py` 的 L4 规则方向写反**：它要求"必须清零 + 禁止任何已报标记"，正好把这个 bug 锁成必须满足 | L4 重写为「必须有 `reportedThisCycle` 标记 + 只在 `beginPlayRound` 复位 + `reportOnce` 里不清零」；新增 L4b 查"重播识别"；selftest 加 3 条 CASE |
+| 2 | BLOCK | `UserProfilePage` **无任何入口**，UI 不可达，`getUserProfile` 白封装 | 加两个入口：评论区点用户名/头像（后端已补 `CommentVO.userId`）、歌单详情点创建者（官方歌单 `userId` 为 null 时不可点） |
+| 3 | WARN | 公共列表红心恒空心（契约 §8 第 11 条要求本地比对） | 新增 `utils/FavoriteStore.ets`（零依赖叶子模块，避免 AudioManager 反向依赖 GlobalDataManager 成环）；登录后拉 `/favorite/getFavoriteSongs` 建集合；`AudioManager.setLikeStatus()`（全应用收藏唯一汇聚点）负责维护；`SongRow.isLiked()` 以集合为准 |
+| 5 | WARN | 播放页不显示 `playCount`；`sortPlaylistSongs` 零调用 | `TrackModel` 增加 `playCount` 并在 `TrackMapper` 映射；播放页歌名下显示热度；`PlaylistDetailPage.moveSong()` 做歌单内拖动排序（**提交完整顺序**，契约 §3.3） |
+| 6 | WARN | 下载无进度显示 | `SongRow.startDownload` 传入 `onProgress` 回调写 `@State downloadPercent`，行内显示百分比 |
+| 7 | NOTE | 死代码 | 删除 `PlaylistDetailPage` 的 `commentItem` + `toggleCommentLike`（评论已全部交给 `CommentSection`）；`SpectrumUtil.clear()` 从"零调用"改为在 `PlayDetailPage.aboutToDisappear()` 调用（**不在切歌时调** —— 切歌马上要新歌频谱，清了等于白缓存） |
+| 8 | NOTE | `PageData.items` 声明为 `T[]` 但后端可能返回 null | 类型改为 `T[] | null`（编译期即强制走归一化函数） |
+| 4 | WARN | `HANDOFF.md` 6 处与代码不符 | 已逐条订正；**行号引用一律改成「方法名 + 文件名」**（本文件已多次因行号漂移而失真） |
+
+**L4 这次事故的教训（写进检查项注释，别再踩）**：
+「修 bug 必须同时修规则」 —— 规则写反会把 bug 锁成必须满足，
+门禁全绿反而掩盖问题。修正后的 L4 判定四条同时成立：
+① 声明了 `reportedThisCycle`；② `beginPlayRound` 里复位；③ `reportOnce` 里先查后置位；
+④ `reportOnce` 里**不再**清零 `playedMs`。L4b 再单独保证「进度回落到开头」能开新一轮，
+这样手动重播与单曲循环第二圈都仍然计数（契约 §2 的两个要求同时满足）。
+
 **结论**：这些坑的共性是「ArkUI 响应式规则 + ArkTS 语言限制 + 异步时序」三类。
 **改这些新增页面/组件前，请先读第 11.5 节与对应检查项的实现**，
 不要凭直觉写 `this.x = x` 式的回写，也不要在 ForEach 闭包里依赖跨闭包的 null 收窄。
@@ -1072,8 +1118,8 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 
 | 事项 | 审计建议 | 为什么不改 |
 | --- | --- | --- |
-| `SpectrumUtil.clear()` 无调用点 | 加调用 | **已修**：`PlayDetailPage.aboutToDisappear()` 里调用。但**不在切歌时调** —— 切歌会立刻需要新歌的频谱，清了等于白缓存；L6 现在同时校验「有上限」与「有调用点」 |
-| 评论「删除」入口不判断归属 | 只有本人评论才显示 | **改不了**：契约 §4.4 的 `CommentVO` **没有 userId 字段**，无法判断哪条是自己的。现在让后端返回权限错误并提示，不做客户端猜测 |
+| ~~`SpectrumUtil.clear()` 无调用点~~ | 加调用 | **已修**：`PlayDetailPage.aboutToDisappear()` 里调用。但**不在切歌时调** —— 切歌会立刻需要新歌的频谱，清了等于白缓存；L6 现在同时校验「有上限」与「有调用点」 |
+| ~~评论「删除」入口不判断归属~~ | 只有本人评论才显示 | **已修**：后端在本轮补上了 `CommentVO.userId`（已 curl 实测返回），`CommentSection.isMine()` 用它准确判断归属，非本人评论不再显示删除入口 |
 | `enableRoaming: true` 允许漫游下载 | 关掉避免流量费 | **有意保留**：契约 §8 第 12 条说明用户可能只有漫游网络；且下载是用户**显式点击**的，提示已足够 |
 | `background: false` 前台下载，切后台会被系统停 | 改后台任务 | **有意保留**：改后台需要额外权限与通知渠道，且与「下载中」的即时反馈冲突。当前策略：切后台下载失败会明确提示，用户可重试 |
 

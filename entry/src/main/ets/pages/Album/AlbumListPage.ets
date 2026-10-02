@@ -9,7 +9,7 @@ import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { Album, AlbumQuery, NavParams, albumItems, pageTotal } from '../../types/common';
+import { Album, AlbumQuery, ApiResult, NavParams, PageData, albumItems, pageTotal } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -49,6 +49,22 @@ struct AlbumListPage {
     this.load(true);
   }
 
+  /**
+   * 拉某歌手的专辑（契约 §3.2：**裸数组，不分页**）。
+   * 返回形状与 getAllAlbums 不同，这里统一包成 PageData 供调用方复用同一段逻辑。
+   */
+  private async fetchArtistAlbums(): Promise<ApiResult<PageData<Album>>> {
+    const result: ApiResult<Album[]> = await ApiService.getArtistAlbums(this.artistId);
+    const wrapped: ApiResult<PageData<Album>> = {
+      code: result.code,
+      message: result.message,
+      data: result.data === undefined || result.data === null
+        ? undefined
+        : { total: result.data.length, items: result.data }
+    };
+    return wrapped;
+  }
+
   private async load(reset: boolean): Promise<void> {
     if (reset) {
       this.isLoading = this.albums.length === 0;
@@ -66,7 +82,11 @@ struct AlbumListPage {
         keyword: this.keyword.length > 0 ? this.keyword : undefined,
         artistId: this.artistId > 0 ? this.artistId : undefined
       };
-      const result = await ApiService.getAllAlbums(query);
+      // 指定了歌手时走「该歌手的专辑」接口（契约 §3.2，裸数组不分页），
+      // 否则走分页的 getAllAlbums
+      const result = this.artistId > 0
+        ? await this.fetchArtistAlbums()
+        : await ApiService.getAllAlbums(query);
       if (result.code === 0) {
         const items: Album[] = albumItems(result.data);
         this.total = pageTotal(result.data);

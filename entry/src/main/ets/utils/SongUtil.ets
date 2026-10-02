@@ -14,6 +14,10 @@ export class SongUtil {
   /**
    * 触发收藏 / 取消收藏。
    *
+   * 收藏状态集合的维护**不在这里做**：调用方随后都会调
+   * `AudioManager.setLikeStatus()`，那里是全应用唯一的汇聚点，
+   * 集合同步放在那儿（见其实现注释），避免两处重复维护、口径分叉。
+   *
    * @returns 成功时返回新的 likeStatus（0/1），失败返回 -1
    */
   static async toggleLike(song: Song): Promise<number> {

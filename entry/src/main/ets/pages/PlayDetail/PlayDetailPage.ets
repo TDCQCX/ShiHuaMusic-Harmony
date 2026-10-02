@@ -393,6 +393,22 @@ struct PlayDetailPage {
     return hash > 0 ? hash : 7;
   }
 
+  /**
+   * 热度文案（契约 §4.1 的 playCount）。
+   * 0 次返回空串 —— 契约 §8 说当前热度数据稀疏，显示 "0 次播放" 反而像故障。
+   */
+  private heatText(): string {
+    const track: TrackModel | null = this.currentTrack;
+    if (track === null) {
+      return '';
+    }
+    const count: number | null | undefined = track.playCount;
+    if (count === undefined || count === null || count <= 0) {
+      return '';
+    }
+    return FormatUtil.formatPlayCount(count) + ' 次播放';
+  }
+
   /** 频谱高度：中间高两侧低的钟形分布，叠加逐帧波动 */
   private barHeight(index: number, total: number): number {
     const center: number = (total - 1) / 2;
@@ -533,6 +549,14 @@ struct PlayDetailPage {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .margin({ top: 6 })
+
+      // 播放热度（契约 §4.1 的 playCount）；契约 §8 说数据稀疏，0 次不显示
+      if (this.heatText().length > 0) {
+        Text(this.heatText())
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('primary'))
+          .margin({ top: 6 })
+      }
 
       if (this.currentTrack !== null && SafeUtil.hasText(this.currentTrack.album)) {
         Text(SafeUtil.text(this.currentTrack.album))

@@ -32,7 +32,7 @@ import { ApiService } from '../api/ApiService';
 import { GlobalDataManager } from '../utils/GlobalDataManager';
 import { NavUtil } from '../utils/NavUtil';
 import { FormatUtil } from '../utils/FormatUtil';
-import { Comment, commentItems, pageTotal } from '../types/common';
+import { Comment, UserInfo, commentItems, pageTotal } from '../types/common';
 
 /** 预览回复条数上限（契约 §4.4：后端最多给 2 条） */
 const PREVIEW_REPLY_LIMIT: number = 2;
@@ -114,7 +114,9 @@ export struct CommentSection {
         liked: item.liked,
         parentId: item.parentId,
         replyCount: item.replyCount,
-        replies: null
+        replies: null,
+        // ⚠ 必须显式带上：这是"点用户名进主页"的唯一来源，漏掉入口就失效了
+        userId: item.userId
       };
       const replies: Comment[] | null | undefined = item.replies;
       if (replies !== null && replies !== undefined) {
@@ -300,7 +302,8 @@ export struct CommentSection {
         liked: item.liked,
         parentId: item.parentId,
         replyCount: item.replyCount,
-        replies: null
+        replies: null,
+        userId: item.userId
       };
       apply(copied);
       const replies: Comment[] | null | undefined = item.replies;
@@ -316,7 +319,8 @@ export struct CommentSection {
           liked: reply.liked,
           parentId: reply.parentId,
           replyCount: reply.replyCount,
-          replies: null
+          replies: null,
+          userId: reply.userId
         })));
         copied.replies = replyCopies;
       }
@@ -395,12 +399,16 @@ export struct CommentSection {
       {
         title: comment.liked ? '取消点赞' : '点赞',
         action: () => this.toggleLike(comment)
-      },
-      {
-        title: '删除评论',
-        action: () => this.confirmDelete(comment)
       }
     ];
+    // 只有本人的评论才给「删除」入口 —— 后端 CommentVO 现在带 userId（已实测），
+    // 可以准确判断归属，不必让用户点了删除再吃一个权限错误
+    if (this.isMine(comment)) {
+      sheets.push({
+        title: '删除评论',
+        action: () => this.confirmDelete(comment)
+      });
+    }
     this.getUIContext().showActionSheet({
       title: '评论操作',
       message: comment.content.length > 20 ? comment.content.substring(0, 20) + '…' : comment.content,
@@ -409,12 +417,34 @@ export struct CommentSection {
     });
   }
 
+  /** 该评论是否由我发表（用于决定显不显示删除入口） */
+  private isMine(comment: Comment): boolean {
+    const uid: number | null | undefined = comment.userId;
+    const me: UserInfo | null = this.globalData.getUserInfo();
+    if (uid === undefined || uid === null || me === null) {
+      return false;
+    }
+    return uid === me.userId;
+  }
+
   private requireLogin(): boolean {
     if (this.globalData.getIsLoggedIn()) {
       return true;
     }
     NavUtil.push('pages/Login/LoginPage');
     return false;
+  }
+
+  /**
+   * 点用户名 / 头像进入用户主页。
+   * `Comment.userId` 可能为 null（用户被删过）—— 此时不跳转，静默忽略。
+   */
+  private openUserProfile(comment: Comment): void {
+    const uid: number | null | undefined = comment.userId;
+    if (uid === undefined || uid === null || uid <= 0) {
+      return;
+    }
+    NavUtil.push('pages/UserProfile/UserProfilePage', { userId: uid });
   }
 
   private toast(message: string): void {
@@ -439,11 +469,14 @@ export struct CommentSection {
         .borderRadius(ThemeUtil.getBorderRadius('full'))
         .objectFit(ImageFit.Cover)
         .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+        // 点头像进用户主页（userId 可能为 null —— 用户被删过）
+        .onClick(() => this.openUserProfile(comment))
       Column() {
         Text(comment.username)
           .fontSize(ThemeUtil.getFontSize('sm'))
           .fontWeight(FontWeight.Medium)
           .fontColor(ThemeUtil.getColor('primary'))
+          .onClick(() => this.openUserProfile(comment))
         Text(comment.content)
           .fontSize(isReply ? ThemeUtil.getFontSize('xs') : ThemeUtil.getFontSize('sm'))
           .fontColor(ThemeUtil.getColor('textPrimary'))
