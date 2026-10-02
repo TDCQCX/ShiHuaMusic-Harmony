@@ -103,7 +103,13 @@ export class SpectrumUtil {
     return out;
   }
 
-  /** 切歌时清理缓存（与歌词缓存同一层管理） */
+  /**
+   * 清理缓存。
+   *
+   * 调用点：`PlayDetailPage.aboutToDisappear()` —— 离开播放页时释放
+   * （频谱数据单首 100–160KB，用户可能只是路过播放页，没必要常驻）。
+   * 注意**不在切歌时调**：切歌会立刻需要新歌的频谱，清了等于白缓存。
+   */
   static clear(): void {
     SpectrumUtil.cache.clear();
     SpectrumUtil.missing.clear();

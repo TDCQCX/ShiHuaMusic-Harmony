@@ -492,12 +492,14 @@ def run_checks(base):
           guarded_reset,
           'onTrackChanged 内有 roundTrackId 比对' if guarded_reset else '缺少比对，收藏操作会清零计时')
 
-    # L6 频谱「无数据」集合必须有上限（否则长时间浏览会无界增长）
+    # L6 频谱「无数据」集合必须有上限（否则长时间浏览会无界增长），
+    # 且清理入口必须真的被调用（否则上限再合理也只在单次会话内生效）。
     sp = src.get('entry/src/main/ets/utils/SpectrumUtil.ets', '')
     bounded = 'MISSING_LIMIT' in sp and re.search(r'missing\.size >= MISSING_LIMIT', sp) is not None
-    check('L6 频谱 missing 集合有上限（防无界增长）',
-          bounded,
-          'MISSING_LIMIT 已在 markMissing 中生效' if bounded else 'missing 集合无上限')
+    has_caller = re.search(r'SpectrumUtil\.clear\(\)', pdp) is not None
+    check('L6 频谱 missing 有上限且清理入口被调用',
+          bounded and has_caller,
+          f'MISSING_LIMIT 生效={bounded} / clear() 有调用点={has_caller}')
 
     # L7 下载等待必须有「任务已结束」的兜底查询，否则监听挂晚了 promise 永不 settle
     dm = src.get('entry/src/main/ets/utils/DownloadManager.ets', '')
@@ -544,6 +546,14 @@ def run_checks(base):
                     unused_imports.append(f'{f}:{name}')
     check('L9 无未使用的导入', not unused_imports,
           '; '.join(unused_imports) or f'{len(files)} 个文件的导入均被使用')
+
+    # L10 父页面刷新评论后必须清掉展开缓存，否则用户看到的是过期回复
+    #（父页面重载拿到的是最新 replyCount 与预览，缓存里的旧全量回复会盖住它）
+    invalidates_cache = re.search(
+        r'onCommentsChanged\(\)[\s\S]{0,400}?this\.repliesMap\.clear\(\)', cs) is not None
+    check('L10 评论父刷新时失效展开缓存（避免显示过期回复）',
+          invalidates_cache,
+          'onCommentsChanged 内已清 repliesMap' if invalidates_cache else '刷新后仍用旧回复缓存')
 
     # ---- P 仓库卫生 ----
     try:

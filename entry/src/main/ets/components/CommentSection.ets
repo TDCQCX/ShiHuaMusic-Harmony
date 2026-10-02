@@ -81,9 +81,19 @@ export struct CommentSection {
 
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
 
-  /** 父组件传入的数据变化（首次 / 刷新后）→ 同步到组件内副本 */
+  /**
+   * 父组件传入的数据变化（首次 / 刷新后）→ 同步到组件内副本。
+   *
+   * ⚠ 同时要清掉展开缓存：父页面重载拿到的是**最新**的评论与 replyCount，
+   * 若继续用旧的 repliesMap，用户看到的是过期回复（例如别人刚发的看不到）。
+   */
   onCommentsChanged(): void {
     this.list = this.deepCopy(this.comments);
+    this.repliesMap.clear();
+    this.expandedIds = [];
+    this.replyTargetId = 0;
+    this.replyTargetName = '';
+    this.bumpTick();
   }
 
   aboutToAppear(): void {

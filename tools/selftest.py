@@ -162,6 +162,14 @@ CASES = [
      'entry/src/main/ets/pages/UserProfile/UserProfilePage.ets',
      "import { NavParams, Playlist, UserProfile } from '../../types/common';",
      "import { NavParams, Playlist, UserProfile } from '../../types/common';\nimport { FormatUtil } from '../../utils/FormatUtil';"),
+    ('L10 父刷新后不清评论展开缓存（会显示过期回复）',
+     'entry/src/main/ets/components/CommentSection.ets',
+     'this.list = this.deepCopy(this.comments);\n    this.repliesMap.clear();',
+     'this.list = this.deepCopy(this.comments);'),
+    ('L6b 频谱 clear() 去掉调用点（清理入口形同虚设）',
+     'entry/src/main/ets/pages/PlayDetail/PlayDetailPage.ets',
+     '    // 释放频谱缓存：单首 100–160KB，用户可能只是路过播放页，没必要常驻内存\n    SpectrumUtil.clear();',
+     ''),
 ]
 
 EXPECT_IDS = {
@@ -188,6 +196,8 @@ EXPECT_IDS = {
     'L7': 'L7',
     'L8': 'L8',
     'L9': 'L9',
+    'L10': 'L10',
+    'L6b': 'L6',
 }
 
 # 审计器行级规则的样例：正例必须被抓，负例（注释、正常代码）必须放过

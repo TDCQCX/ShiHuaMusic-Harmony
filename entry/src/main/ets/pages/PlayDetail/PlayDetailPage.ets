@@ -139,6 +139,8 @@ struct PlayDetailPage {
     this.stopRotation();
     this.stopSpectrum();
     this.clearDiscTapTimer();
+    // 释放频谱缓存：单首 100–160KB，用户可能只是路过播放页，没必要常驻内存
+    SpectrumUtil.clear();
   }
 
   /**
