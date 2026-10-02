@@ -92,6 +92,39 @@ CASES = [
      'entry/src/main/ets/api/ApiService.ets',
      "'/song/getRecommendedSongs'",
      "'/song/getRecommendedSongsV2'"),
+    # ---- 契约口径（K 组，2026-10-02 契约冻结后新增） ----
+    ('K1 播放上报阈值被改成 20 秒（契约 §2 要求 30 秒）',
+     'entry/src/main/ets/utils/GlobalDataManager.ets',
+     'PLAY_REPORT_THRESHOLD_MS: number = 30000',
+     'PLAY_REPORT_THRESHOLD_MS: number = 20000'),
+    ('K2 播放上报改挂 trackChange（契约 §2 禁止）',
+     'entry/src/main/ets/utils/GlobalDataManager.ets',
+     'this.audioManager.onProgress(this.progressListener);',
+     'this.audioManager.onTrackChange(this.progressListener);'),
+    ('K3 去掉匿名上报通道（契约 §2 要求双通道）',
+     'entry/src/main/ets/utils/GlobalDataManager.ets',
+     'await ApiService.reportPlay(numericId);',
+     'await ApiService.recordPlay(numericId);'),
+    ('K4 频谱去掉模拟动画兜底（契约 §7 要求回退）',
+     'entry/src/main/ets/pages/PlayDetail/PlayDetailPage.ets',
+     'if (data === null) {\n      return this.barHeight(index, total);',
+     'if (data === null) {\n      return 0;'),
+    ('K5 歌单编辑权限改自己比对 userId（契约 §4.3 要求用 canEdit）',
+     'entry/src/main/ets/pages/PlaylistDetail/PlaylistDetailPage.ets',
+     'private canEdit(): boolean {',
+     'private canEdit(): boolean {\n    const bogus = this.playlist !== null && this.playlist.userId === 1;'),
+    ('K6 评论不再处理 parentId（契约 §4.4 两层结构）',
+     'entry/src/main/ets/components/CommentSection.ets',
+     'comment.parentId === null || comment.parentId === undefined',
+     'false'),
+    ('K7 去掉「查看全部回复」入口（契约 §5 破坏性变更）',
+     'entry/src/main/ets/components/CommentSection.ets',
+     "'查看全部 ' + this.replyCountOf(comment).toString() + ' 条回复'",
+     "'回复'"),
+    ('K8 契约新增 VO 未定义在 types/common.ets（契约 §4.8）',
+     'entry/src/main/ets/types/common.ets',
+     'export interface Spectrum {',
+     'interface ShiftedSpectrum {'),
 ]
 
 EXPECT_IDS = {
@@ -101,6 +134,14 @@ EXPECT_IDS = {
     'U2': 'U2',
     'S4': 'S4',
     'A1': 'A1',
+    'K1': 'K1',
+    'K2': 'K2',
+    'K3': 'K3',
+    'K4': 'K4',
+    'K5': 'K5',
+    'K6': 'K6',
+    'K7': 'K7',
+    'K8': 'K8',
 }
 
 # 审计器行级规则的样例：正例必须被抓，负例（注释、正常代码）必须放过
@@ -298,17 +339,35 @@ def check_freshness_verdicts():
 def check_audit_rules():
     audit = load_audit_module()
     problems = []
+
+    def rule_hits(sample, path='entry/src/main/ets/pages/Rank/RankPage.ets'):
+        """按 audit_diff 的实际口径匹配：规则自带的豁免文件要跳过"""
+        out = []
+        for pat, why, exempt in audit.RISK_RULES:
+            if path in exempt:
+                continue
+            if pat.search(sample):
+                out.append(why)
+        return out
+
     for sample in AUDIT_RULE_BAD:
-        hits = [] if audit.is_comment_line(sample) else [
-            why for pat, why in audit.RISK_RULES if pat.search(sample)]
-        if not hits:
+        if audit.is_comment_line(sample):
+            continue
+        if not rule_hits(sample):
             problems.append(f'风险规则漏报：{sample}')
     for sample in AUDIT_RULE_GOOD:
         if audit.is_comment_line(sample):
             continue
-        hits = [why for pat, why in audit.RISK_RULES if pat.search(sample)]
+        hits = rule_hits(sample)
         if hits:
             problems.append(f'风险规则误报：{sample} → {hits[0]}')
+
+    # 豁免必须真的生效：ApiService 里写接口路径不算风险，其他文件才算
+    api_path_line = "return HttpUtil.get<Song[]>('/song/getHotSongs');"
+    if rule_hits(api_path_line, 'entry/src/main/ets/api/ApiService.ets'):
+        problems.append('ApiService 里的接口路径未被豁免（会误报）')
+    if not rule_hits(api_path_line, 'entry/src/main/ets/pages/Rank/RankPage.ets'):
+        problems.append('页面里手写接口路径未被抓出（豁免过宽）')
 
     # 受保护文件清单必须覆盖 HANDOFF 第 2 节点名的那些（少一个就等于少一道护栏）
     required = (

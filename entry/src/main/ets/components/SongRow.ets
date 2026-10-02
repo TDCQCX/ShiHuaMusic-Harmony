@@ -8,10 +8,13 @@
 import { ThemeUtil, Motion } from '../utils/ThemeUtil';
 import { FormatUtil } from '../utils/FormatUtil';
 import { SafeUtil } from '../utils/SafeUtil';
+import { NavUtil } from '../utils/NavUtil';
+import { ApiService } from '../api/ApiService';
 import { AudioManager } from '../utils/AudioManager';
 import { DownloadManager } from '../utils/DownloadManager';
+import { GlobalDataManager } from '../utils/GlobalDataManager';
 import { TrackMapper } from '../utils/TrackMapper';
-import { Song, TrackModel } from '../types/common';
+import { Playlist, Song, TrackModel, playlistItems } from '../types/common';
 
 @Component
 export struct SongRow {
@@ -29,7 +32,21 @@ export struct SongRow {
   onPlay?: (song: Song, index: number) => void;
   onLike?: (song: Song) => void;
 
+  /** 播放入口 */
   private enterTimer: number = -1;
+
+  /**
+   * 热度文案（契约 §4.1 的 playCount）。
+   * 返回空串表示不展示 —— 契约 §8 说当前热度数据稀疏，
+   * 满屏 "0 次播放" 反而像故障；有值才显示。
+   */
+  private heatText(): string {
+    const count: number | null | undefined = this.song.playCount;
+    if (count === undefined || count === null || count <= 0) {
+      return '';
+    }
+    return FormatUtil.formatPlayCount(count) + ' 次播放';
+  }
 
   aboutToAppear(): void {
     // 显式 animateTo：既完成错峰入场，又不在行节点上留下隐式动画上下文，
@@ -52,10 +69,8 @@ export struct SongRow {
   }
 
   /**
-   * 长按操作菜单：下一首播放 / 下载。
+   * 长按操作菜单：下一首播放 / 收藏到歌单 / 下载。
    * 用 ActionSheet 与评论区长按交互保持一致（同一套系统控件、同样轻量）。
-   * 「下一首播放」直接在这里落到播放队列（AudioManager.insertNext），
-   * 各页面无需重复实现。
    */
   private showRowActions(): void {
     const manager: DownloadManager = DownloadManager.getInstance();
@@ -65,6 +80,12 @@ export struct SongRow {
         title: '下一首播放',
         action: () => {
           this.playNext();
+        }
+      },
+      {
+        title: '收藏到歌单',
+        action: () => {
+          this.collectToPlaylist();
         }
       }
     ];
@@ -81,6 +102,61 @@ export struct SongRow {
       message: this.song.artistName,
       autoCancel: true,
       sheets: sheets
+    });
+  }
+
+  /**
+   * 收藏到指定歌单（契约 §3.3）。
+   * 拉取「我创建的」歌单列表让用户选；未登录先跳登录。
+   */
+  private collectToPlaylist(): void {
+    if (!GlobalDataManager.getInstance().getIsLoggedIn()) {
+      NavUtil.push('pages/Login/LoginPage');
+      return;
+    }
+    ApiService.getMyPlaylists(1, 50).then((result) => {
+      if (result.code !== 0) {
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '加载歌单失败');
+        return;
+      }
+      const list: Playlist[] = playlistItems(result.data);
+      if (list.length === 0) {
+        this.toast('还没有创建歌单，请先到「我的歌单」创建');
+        return;
+      }
+      const sheets: SheetInfo[] = list.map((item: Playlist) => {
+        const sheet: SheetInfo = {
+          title: item.title + '（' + (item.songCount === undefined ? 0 : item.songCount).toString() + ' 首）',
+          action: () => {
+            this.addToPlaylist(item.playlistId);
+          }
+        };
+        return sheet;
+      });
+      this.getUIContext().showActionSheet({
+        title: '收藏到歌单',
+        message: this.song.songName,
+        autoCancel: true,
+        sheets: sheets
+      });
+    }).catch((error: Error) => {
+      console.warn('加载我创建的歌单失败: ' + JSON.stringify(error));
+      this.toast('加载歌单失败，请稍后重试');
+    });
+  }
+
+  /** 真正加歌：契约 §3.3 说重复加同一首会静默忽略，message 会是「已添加 0 首」 */
+  private addToPlaylist(playlistId: number): void {
+    ApiService.addSongToPlaylist({ playlistId: playlistId, songIds: [this.song.songId] }).then((result) => {
+      if (result.code === 0) {
+        // 用后端返回的「已添加 N 首」作为提示依据（N=0 说明全在里面了）
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '已加入歌单');
+      } else {
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '加入失败');
+      }
+    }).catch((error: Error) => {
+      console.warn('加入歌单失败: ' + JSON.stringify(error));
+      this.toast('加入失败，请稍后重试');
     });
   }
 
@@ -155,14 +231,26 @@ export struct SongRow {
           .fontColor(this.active ? ThemeUtil.getColor('primary') : ThemeUtil.getColor('textPrimary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(SafeUtil.hasText(this.song.album)
-          ? this.song.artistName + ' · ' + SafeUtil.text(this.song.album)
-          : this.song.artistName)
-          .fontSize(ThemeUtil.getFontSize('xs'))
-          .fontColor(ThemeUtil.getColor('textHint'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ top: 3 })
+        Row({ space: 6 }) {
+          // 契约 §8：热度在公共列表里是「全站累计」，与 likeStatus（个人态恒 0）不同。
+          // 0 次不显示 —— 契约 §8 说当前热度数据稀疏，满屏 "0 次播放" 观感很差。
+          if (this.heatText().length > 0) {
+            Text(this.heatText())
+              .fontSize(ThemeUtil.getFontSize('xs'))
+              .fontColor(ThemeUtil.getColor('primary'))
+              .maxLines(1)
+          }
+          Text(SafeUtil.hasText(this.song.album)
+            ? this.song.artistName + ' · ' + SafeUtil.text(this.song.album)
+            : this.song.artistName)
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .margin({ top: 3 })
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)

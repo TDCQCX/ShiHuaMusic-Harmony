@@ -32,9 +32,21 @@ export interface Song {
   audioUrl: string | null;
   likeStatus: number;
   releaseTime: string | null;
+  /** 全站累计播放次数（含匿名播放）；契约 §4.1 新增 */
+  playCount?: number | null;
+  /** 评论总数（含回复）；契约 §4.1 新增 */
+  commentCount?: number | null;
+  /** 所属专辑 id，跳专辑详情用；契约 §4.1 新增 */
+  albumId?: number | null;
 }
 
-/** 评论（对应 CommentVO） */
+/**
+ * 评论（对应 CommentVO）
+ *
+ * 契约 §5 破坏性变更：详情接口的 comments 现在**只返回顶层评论**，
+ * 每条带 replyCount 与最多 2 条 replies 预览。
+ * 结构固定两层：回复项自身的 replyCount 恒为 0、replies 恒为 null。
+ */
 export interface Comment {
   commentId: number;
   username: string;
@@ -45,6 +57,12 @@ export interface Comment {
   likeCount: number;
   /** 当前登录用户是否已点赞；未登录恒为 false */
   liked: boolean;
+  /** null = 顶层评论；契约 §4.4 新增 */
+  parentId?: number | null;
+  /** 该评论的回复总数（不受 2 条预览限制）；契约 §4.4 新增 */
+  replyCount?: number;
+  /** 最多 2 条预览回复（createTime ASC）；非顶层项为 null；契约 §4.4 新增 */
+  replies?: Comment[] | null;
 }
 
 /** 歌曲详情（对应 SongDetailVO） */
@@ -59,7 +77,11 @@ export interface SongDetail {
   audioUrl: string | null;
   releaseTime: string | null;
   likeStatus: number | null;
+  /** 只含顶层评论（契约 §5 破坏性变更） */
   comments: Comment[];
+  playCount?: number | null;
+  commentCount?: number | null;
+  albumId?: number | null;
 }
 
 /**
@@ -97,6 +119,14 @@ export interface Playlist {
   playlistId: number;
   title: string;
   coverUrl: string | null;
+  /** 实时统计的歌曲数；契约 §4.3 新增 */
+  songCount?: number;
+  /** 歌单内歌曲 play_count 之和（不是"歌单被播放次数"）；契约 §4.3 新增 */
+  playCount?: number | null;
+  /** null = 官方歌单；契约 §4.3 新增 */
+  userId?: number | null;
+  /** 1 公开 / 0 私密；契约 §4.3 新增 */
+  isPublic?: number;
 }
 
 /** 歌单详情（对应 PlaylistDetailVO，收藏状态字段为 likeStatus） */
@@ -107,7 +137,17 @@ export interface PlaylistDetail {
   introduction: string | null;
   songs: Song[];
   likeStatus: number;
+  /** 只含顶层评论（契约 §5 破坏性变更） */
   comments: Comment[];
+  songCount?: number;
+  playCount?: number | null;
+  userId?: number | null;
+  isPublic?: number;
+  /**
+   * 是否可编辑（**个人态**，匿名恒为 false）。
+   * 契约 §4.3 明确要求：一律用接口给的值，不要自己比对 userId。
+   */
+  canEdit?: boolean;
 }
 
 /** 歌手（对应 ArtistVO） */
@@ -115,6 +155,8 @@ export interface Artist {
   artistId: number;
   artistName: string;
   avatar: string | null;
+  /** 专辑数，无专辑时为 0（不是 null）；契约 §4.6 新增 */
+  albumCount?: number;
 }
 
 /** 歌手详情（对应 ArtistDetailVO） */
@@ -126,6 +168,7 @@ export interface ArtistDetail {
   area: string | null;
   introduction: string | null;
   songs: Song[];
+  albumCount?: number;
 }
 
 /** 轮播图（对应 BannerVO） */
@@ -143,6 +186,10 @@ export interface UserInfo {
   /** 后端字段名为 userAvatar，可为 null */
   userAvatar: string | null;
   introduction: string | null;
+  /** 契约 §4.7 新增 */
+  favoriteCount?: number;
+  commentCount?: number;
+  totalPlayCount?: number;
 }
 
 /**
@@ -192,6 +239,126 @@ export interface UserComment {
   playlistId: number | null;
   playlistTitle: string | null;
   playlistCoverUrl: string | null;
+  /** 契约 §4.5 新增：null = 顶层 */
+  parentId?: number | null;
+  /** 契约 §4.5 新增：回复时给出**父评论内容**（不是被回复者的用户名） */
+  parentContent?: string | null;
+}
+
+// ========== 本轮新增模型（契约 §4.8） ==========
+
+/** 专辑（对应 AlbumVO，/album/*） */
+export interface Album {
+  albumId: number;
+  title: string;
+  artistId: number | null;
+  artistName: string | null;
+  coverUrl: string | null;
+  releaseTime: string | null;
+  /** 迁移数据全部为 null，UI 需隐藏或占位，不要显示 "null" */
+  introduction: string | null;
+  /** 实时统计 */
+  songCount: number;
+}
+
+/** 专辑详情（对应 AlbumDetailVO） */
+export interface AlbumDetail {
+  albumId: number;
+  title: string;
+  artistId: number | null;
+  artistName: string | null;
+  coverUrl: string | null;
+  releaseTime: string | null;
+  introduction: string | null;
+  songCount: number;
+  songs: Song[];
+}
+
+/** 热门搜索词（对应 HotKeywordVO，/search/getHotKeywords） */
+export interface HotKeyword {
+  keyword: string;
+  weight: number;
+}
+
+/** 频谱（对应 SpectrumVO，/song/getSpectrum/{id}） */
+export interface Spectrum {
+  songId: number;
+  version: number;
+  /** 24 */
+  bands: number;
+  /** 50ms */
+  frameMs: number;
+  durationMs: number;
+  frames: number;
+  /** Base64 编码的 uint8 数组，行优先 frames × bands */
+  data: string;
+}
+
+/** 搜索结果聚合（对应 SearchAllVO，type=all） */
+export interface SearchAll {
+  keyword: string;
+  songs: Song[];
+  artists: Artist[];
+  albums: Album[];
+  playlists: Playlist[];
+}
+
+/** 播放次数对（topArtists / topStyles 共用） */
+export interface NameCount {
+  name: string;
+  count: number;
+}
+
+/** 今日趋势点（date = yyyy-MM-dd，只含"有播放"的日期） */
+export interface DailyTrendPoint {
+  date: string;
+  count: number;
+}
+
+/** 听歌报告（对应 ListenReportVO，/user/getListenReport） */
+export interface ListenReport {
+  period: string;
+  totalPlays: number;
+  /** ⚠ 契约 §8 现实：当前恒为 0，UI 建议隐藏该卡片 */
+  totalDuration: number;
+  /** 该周期内听过的**不同**歌曲数（不是 topSongs.length，后者上限 10） */
+  totalSongs: number;
+  topSongs: PlayHistory[];
+  topArtists: NameCount[];
+  topStyles: NameCount[];
+  dailyTrend: DailyTrendPoint[];
+  startDate: string;
+  endDate: string;
+}
+
+/** 我的统计（对应 UserStatsVO，/user/getUserStats） */
+export interface UserStats {
+  favoriteCount: number;
+  favoritePlaylistCount: number;
+  /** 含回复 */
+  commentCount: number;
+  myPlaylistCount: number;
+  totalPlayCount: number;
+  /** ⚠ 当前恒为 0 */
+  totalDuration: number;
+}
+
+/** 他人主页（对应 UserProfileVO，/user/getUserProfile/{userId}）——绝不返回 email / phone */
+export interface UserProfile {
+  userId: number;
+  username: string;
+  userAvatar: string | null;
+  introduction: string | null;
+  favoriteCount: number;
+  commentCount: number;
+  totalPlayCount: number;
+  /** 只含 isPublic=1 */
+  publicPlaylists: Playlist[];
+}
+
+/** 歌单可编辑性（对应 /playlist/getPlaylistStatus/{id}） */
+export interface PlaylistStatus {
+  canEdit: boolean;
 }
 
 /** 播放器内部曲目模型 */
@@ -250,16 +417,19 @@ export interface UpdateUserInfoRequest {
   introduction: string;
 }
 
-/** 新增歌曲评论请求体（后端 CommentSongDTO） */
+/** 新增歌曲评论请求体（后端 CommentSongDTO）；契约 §3.4 新增可选 parentId */
 export interface AddSongCommentRequest {
   songId: number;
   content: string;
+  /** 缺省 = 发顶层评论；指向不存在/类型不匹配的评论时后端静默降级为顶层 */
+  parentId?: number;
 }
 
-/** 新增歌单评论请求体（后端 CommentPlaylistDTO） */
+/** 新增歌单评论请求体（后端 CommentPlaylistDTO）；契约 §3.4 新增可选 parentId */
 export interface AddPlaylistCommentRequest {
   playlistId: number;
   content: string;
+  parentId?: number;
 }
 
 export interface AddCommentRequest {
@@ -270,6 +440,41 @@ export interface AddCommentRequest {
 
 export interface FeedbackRequest {
   content: string;
+}
+
+// ========== 用户歌单请求体（契约 §3.3） ==========
+
+/** 创建歌单；isPublic 缺省为 1（公开） */
+export interface CreatePlaylistRequest {
+  title: string;
+  coverUrl?: string;
+  introduction?: string;
+  isPublic?: number;
+}
+
+/** 更新歌单：只传要改的字段 */
+export interface UpdatePlaylistRequest {
+  playlistId: number;
+  title?: string;
+  introduction?: string;
+  isPublic?: number;
+}
+
+/** 歌单加歌 / 移歌（重复加同一首后端静默忽略） */
+export interface PlaylistSongsRequest {
+  playlistId: number;
+  songIds: number[];
+}
+
+/** 歌单排序：按数组顺序写 sort_order，**必须传完整列表**否则顺序会乱 */
+export interface SortPlaylistSongsRequest {
+  playlistId: number;
+  songIds: number[];
+}
+
+/** 批量按 id 取歌（POST，入参顺序即返回顺序，自动去重、跳过不存在的 id） */
+export interface SongsByIdsRequest {
+  songIds: number[];
 }
 
 // ========== 查询条件（字段名与后端 DTO 一致） ==========
@@ -302,7 +507,35 @@ export interface PlayHistoryQuery extends PageQuery {
   keyword?: string;
 }
 
-/** URL 查询参数（显式声明，满足 ArkTS 对象字面量规范） */
+/** 专辑查询（/album/getAllAlbums） */
+export interface AlbumQuery extends PageQuery {
+  keyword?: string;
+  artistId?: number;
+}
+
+/** 风格歌曲查询（/genre/getSongsByStyle） */
+export interface StyleSongsQuery extends PageQuery {
+  styleId: number;
+}
+
+/** 全局搜索查询（/search/globalSearch） */
+export interface GlobalSearchQuery {
+  keyword: string;
+  /** all | song | artist | album | playlist */
+  type?: string;
+  pageNum?: number;
+  pageSize?: number;
+  /** 仅 type=all 生效，每组条数，默认 5，上限 20 */
+  groupSize?: number;
+}
+
+/**
+ * URL 查询参数（显式声明，满足 ArkTS 对象字面量规范）
+ *
+ * ⚠ 新增任何字段都必须同步 `HttpUtil.buildFullUrl` 的 pushParam 白名单，
+ * 否则参数会被**静默丢弃**（后端用默认值返回，看起来"正常"）。
+ * tools/verify.py 的 C4 会校验两者一一对应。
+ */
 export interface UrlParams {
   email?: string;
   songId?: string;
@@ -314,6 +547,16 @@ export interface UrlParams {
   pageSize?: string;
   type?: string;
   keyword?: string;
+  /** 契约新增：榜单/随机/相似/热搜的条数上限 */
+  limit?: string;
+  /** 契约新增：风格浏览 */
+  styleId?: string;
+  /** 契约新增：专辑列表按歌手过滤 */
+  artistId?: string;
+  /** 契约新增：听歌报告周期 week|month|year */
+  period?: string;
+  /** 契约新增：全局搜索 type=all 时每组条数 */
+  groupSize?: string;
 }
 
 // ========== 网络请求配置 ==========
@@ -333,6 +576,13 @@ export interface NavParams {
   playlistId?: number;
   artistId?: number;
   songId?: number;
+  albumId?: number;
+  /** 跳转过来的对象名（如"某歌手的专辑"页面标题用），不是接口字段 */
+  artistName?: string;
+  styleId?: number;
+  styleName?: string;
+  userId?: number;
+  /** RankPage 的榜单类型 hot|new|daily|weekly|all */
   rankType?: string;
 }
 
@@ -390,6 +640,22 @@ export function historyItems(data: PageData<PlayHistory> | null | undefined): Pl
 }
 
 export function userCommentItems(data: PageData<UserComment> | null | undefined): UserComment[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+/** 评论列表（/comment/getCommentReplies 等返回 PageResult<CommentVO>） */
+export function commentItems(data: PageData<Comment> | null | undefined): Comment[] {
+  if (data === null || data === undefined || data.items === null || data.items === undefined) {
+    return [];
+  }
+  return data.items;
+}
+
+/** 专辑列表（/album/getAllAlbums 返回 PageResult<AlbumVO>） */
+export function albumItems(data: PageData<Album> | null | undefined): Album[] {
   if (data === null || data === undefined || data.items === null || data.items === undefined) {
     return [];
   }

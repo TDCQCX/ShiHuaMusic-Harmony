@@ -122,6 +122,31 @@ export class HttpUtil {
   }
 
   /**
+   * 带请求体的 DELETE。
+   *
+   * 契约 §3.3 的 `removeSongFromPlaylist` 后端用的是 `@RequestBody`，
+   * 参数在 body 里而不是 query —— 走 params 会静默丢参数（C4 白名单只处理 query）。
+   */
+  static async deleteWithBody<T>(url: string, data: object): Promise<ApiResult<T>> {
+    return HttpUtil.request<T>({ url: url, method: 'DELETE', data: data });
+  }
+
+  /**
+   * 构造「只有 limit」的 query 参数。
+   *
+   * 契约里一批接口（getHotSongs / getNewSongs / getPlayRank / getRandomSongs /
+   * getSimilarSongs / getHotKeywords / getRecentFrequent / getListenRank）
+   * 都只吃一个 limit，这里统一出口，避免各处重复写对象字面量。
+   */
+  static limitParams(limit?: number): UrlParams | undefined {
+    if (limit === undefined) {
+      return undefined;
+    }
+    const params: UrlParams = { limit: limit.toString() };
+    return params;
+  }
+
+  /**
    * http 模块实现（GET / POST / PUT / DELETE）
    */
   private static async httpRequest<T>(config: RequestConfig): Promise<ApiResult<T>> {
@@ -326,6 +351,15 @@ export class HttpUtil {
     }
   }
 
+  /**
+   * 拼接完整 URL。
+   *
+   * ⚠ **只转发下面白名单里的 query 参数**：不在名单里的 UrlParams 字段会被直接丢弃，
+   * 请求能发出去、后端用默认值返回，看起来"正常"但参数其实没生效
+   * （历史踩坑：getUserComments 的分页参数丢过一次）。
+   * 新增任何 query 参数，**必须同时改 types/common.ets 的 UrlParams 接口和这里**。
+   * tools/verify.py 的 C4 会校验两处一一对应。
+   */
   private static buildFullUrl(url: string, params?: UrlParams): string {
     const base: string = url.startsWith('http://') || url.startsWith('https://')
       ? url
@@ -344,6 +378,11 @@ export class HttpUtil {
     HttpUtil.pushParam(parts, 'pageSize', params.pageSize);
     HttpUtil.pushParam(parts, 'type', params.type);
     HttpUtil.pushParam(parts, 'keyword', params.keyword);
+    HttpUtil.pushParam(parts, 'limit', params.limit);
+    HttpUtil.pushParam(parts, 'styleId', params.styleId);
+    HttpUtil.pushParam(parts, 'artistId', params.artistId);
+    HttpUtil.pushParam(parts, 'period', params.period);
+    HttpUtil.pushParam(parts, 'groupSize', params.groupSize);
     if (parts.length === 0) {
       return base;
     }

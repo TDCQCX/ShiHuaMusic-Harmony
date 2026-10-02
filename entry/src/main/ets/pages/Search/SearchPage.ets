@@ -1,10 +1,12 @@
 /**
- * 全局搜索：歌曲 / 歌手 / 歌单
+ * 全局搜索：歌曲 / 歌手 / 专辑 / 歌单（契约 §3.5）
  *
  * 特点：
  * - 输入防抖（400ms）自动搜索
- * - 结果分区展示，无结果时推荐其他歌曲
- * - 搜索历史本地持久化
+ * - 走 `GET /search/globalSearch?type=all` 一次拿四组（每组默认 5 条），
+ *   匹配语义是 **OR**（歌名 或 歌手名 或 专辑名命中任一即可）
+ * - 热门搜索词来自 `GET /search/getHotKeywords`（**运营维护的推荐词，不是统计热搜**）
+ * - 搜索历史本地持久化（服务端有意不提供该接口）
  */
 import { ThemeUtil, Motion, Layout } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
@@ -15,13 +17,15 @@ import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { StorageUtil } from '../../utils/StorageUtil';
 import { TrackMapper } from '../../utils/TrackMapper';
 import { SongUtil } from '../../utils/SongUtil';
-import { Artist, ArtistQuery, Playlist, PlaylistQuery, Song, SongQuery, TrackModel, songItems, artistItems, playlistItems } from '../../types/common';
+import { Album, Artist, HotKeyword, Playlist, SearchAll, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 
 const HISTORY_KEY: string = 'search_history';
+/** type=all 时每组的条数（契约 §3.5，上限 20） */
+const GROUP_SIZE: number = 10;
 
 @Entry
 @Component
@@ -36,6 +40,7 @@ struct SearchPage {
   @State activeTab: number = 0;
   @State songs: Song[] = [];
   @State artists: Artist[] = [];
+  @State albums: Album[] = [];
   @State playlists: Playlist[] = [];
   @State recommendSongs: Song[] = [];
   @State isLoading: boolean = false;
@@ -46,7 +51,8 @@ struct SearchPage {
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
   private debounceTimer: number = -1;
 
-  private hotKeywords: string[] = ['周杰伦', '薛之谦', '陈奕迅', '林俊杰', '邓紫棋', '毛不易', '告五人', '五月天'];
+  /** 热门搜索词（运营维护的推荐词，来自后端，不要写死） */
+  @State hotKeywords: HotKeyword[] = [];
 
   private trackListener: (track: TrackModel, index: number) => void = (track: TrackModel) => {
     this.currentTrackId = track.id;
@@ -59,6 +65,19 @@ struct SearchPage {
       this.currentTrackId = current.id;
     }
     this.loadHistory();
+    this.loadHotKeywords();
+  }
+
+  /** 加载热门搜索词；失败就保持为空（不阻塞搜索） */
+  private async loadHotKeywords(): Promise<void> {
+    try {
+      const result = await ApiService.getHotKeywords(10);
+      if (result.code === 0 && result.data) {
+        this.hotKeywords = result.data;
+      }
+    } catch (error) {
+      console.warn('加载热门搜索词失败: ' + JSON.stringify(error));
+    }
   }
 
   aboutToDisappear(): void {
@@ -119,28 +138,17 @@ struct SearchPage {
     this.searched = true;
     this.saveHistory(word);
     try {
-      const songByName: SongQuery = { pageNum: 1, pageSize: 30, songName: word, artistName: undefined, album: undefined };
-      const songByArtist: SongQuery = { pageNum: 1, pageSize: 30, songName: undefined, artistName: word, album: undefined };
-      const artistQuery: ArtistQuery = { pageNum: 1, pageSize: 20, artistName: word, gender: undefined, area: undefined };
-      const playlistQuery: PlaylistQuery = { pageNum: 1, pageSize: 20, title: word, style: undefined };
-
-      const results = await Promise.all([
-        ApiService.getAllSongs(songByName),
-        ApiService.getAllSongs(songByArtist),
-        ApiService.getAllArtists(artistQuery),
-        ApiService.getAllPlaylists(playlistQuery)
-      ]);
-
-      const merged: Song[] = [];
-      songItems(results[0].data).forEach((song: Song) => merged.push(song));
-      songItems(results[1].data).forEach((song: Song) => {
-        if (!merged.some((item: Song) => item.songId === song.songId)) {
-          merged.push(song);
-        }
-      });
-      this.songs = merged;
-      this.artists = artistItems(results[2].data);
-      this.playlists = playlistItems(results[3].data);
+      // 契约 §3.5：type=all 一次拿四组，匹配语义是 OR（歌名/歌手名/专辑名）
+      const result = await ApiService.globalSearchAll(word, GROUP_SIZE);
+      if (result.code === 0 && result.data) {
+        const all: SearchAll = result.data;
+        this.songs = all.songs === null ? [] : all.songs;
+        this.artists = all.artists === null ? [] : all.artists;
+        this.albums = all.albums === null ? [] : all.albums;
+        this.playlists = all.playlists === null ? [] : all.playlists;
+      } else {
+        this.clearResults();
+      }
 
       if (this.hasNoResult()) {
         const fallback = await ApiService.getRecommendedSongs();
@@ -148,9 +156,17 @@ struct SearchPage {
       }
     } catch (error) {
       console.error('搜索失败: ' + JSON.stringify(error));
+      this.clearResults();
     } finally {
       this.isLoading = false;
     }
+  }
+
+  private clearResults(): void {
+    this.songs = [];
+    this.artists = [];
+    this.albums = [];
+    this.playlists = [];
   }
 
   private searchKeyword(word: string): void {
@@ -159,7 +175,8 @@ struct SearchPage {
   }
 
   private hasNoResult(): boolean {
-    return this.songs.length === 0 && this.artists.length === 0 && this.playlists.length === 0;
+    return this.songs.length === 0 && this.artists.length === 0
+      && this.albums.length === 0 && this.playlists.length === 0;
   }
 
   private play(list: Song[], song: Song, index: number): void {
@@ -324,27 +341,29 @@ struct SearchPage {
           .width('100%')
           .textAlign(TextAlign.Start)
           .margin({ bottom: ThemeUtil.getSpacing('sm') })
-
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.hotKeywords, (word: string, index: number) => {
-            Row({ space: 6 }) {
-              Text((index + 1).toString())
-                .fontSize(ThemeUtil.getFontSize('xs'))
-                .fontWeight(FontWeight.Bold)
-                .fontColor(index < 3 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
-              Text(word)
-                .fontSize(ThemeUtil.getFontSize('sm'))
-                .fontColor(ThemeUtil.getColor('textPrimary'))
-            }
-            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 8, bottom: 8 })
-            .backgroundColor(ThemeUtil.getColor('surface'))
-            .borderRadius(ThemeUtil.getBorderRadius('full'))
-            .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
-            .onClick(() => this.searchKeyword(word))
-            .clickEffect({ level: ClickEffectLevel.LIGHT })
-          }, (word: string) => word)
+          // 契约 §3.5：这是运营维护的**推荐词**，文案写"热门搜索"而不是"热搜"
+        if (this.hotKeywords.length > 0) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.hotKeywords, (item: HotKeyword, index: number) => {
+              Row({ space: 6 }) {
+                Text((index + 1).toString())
+                  .fontSize(ThemeUtil.getFontSize('xs'))
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(index < 3 ? ThemeUtil.getColor('accent') : ThemeUtil.getColor('textHint'))
+                Text(item.keyword)
+                  .fontSize(ThemeUtil.getFontSize('sm'))
+                  .fontColor(ThemeUtil.getColor('textPrimary'))
+              }
+              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: 8, bottom: 8 })
+              .backgroundColor(ThemeUtil.getColor('surface'))
+              .borderRadius(ThemeUtil.getBorderRadius('full'))
+              .margin({ right: ThemeUtil.getSpacing('sm'), bottom: ThemeUtil.getSpacing('sm') })
+              .onClick(() => this.searchKeyword(item.keyword))
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
+            }, (item: HotKeyword) => item.keyword)
+          }
+          .width('100%')
         }
-        .width('100%')
       }
       .width('100%')
       .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), bottom: Layout.PAGE_BOTTOM_INSET })
@@ -357,7 +376,7 @@ struct SearchPage {
   @Builder
   private buildTabs() {
     Row() {
-      ForEach(['歌曲', '歌手', '歌单'], (label: string, index: number) => {
+      ForEach(['歌曲', '歌手', '专辑', '歌单'], (label: string, index: number) => {
         Column() {
           Text(label)
             .fontSize(ThemeUtil.getFontSize('sm'))
@@ -420,6 +439,8 @@ struct SearchPage {
         this.buildSongList()
       } else if (this.activeTab === 1) {
         this.buildArtistList()
+      } else if (this.activeTab === 2) {
+        this.buildAlbumList()
       } else {
         this.buildPlaylistList()
       }
@@ -450,6 +471,54 @@ struct SearchPage {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider'), startMargin: 76, endMargin: ThemeUtil.getSpacing('md') })
+      .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
+    }
+  }
+
+  @Builder
+  private buildAlbumList() {
+    if (this.albums.length === 0) {
+      EmptyView({ message: '没有匹配的专辑' })
+        .layoutWeight(1)
+    } else {
+      List() {
+        ForEach(this.albums, (album: Album) => {
+          ListItem() {
+            Row() {
+              Image(SafeUtil.image(album.coverUrl, $r('app.media.default_cover')))
+                .width(56)
+                .height(56)
+                .borderRadius(ThemeUtil.getBorderRadius('md'))
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+              Column() {
+                // 专辑名原样展示（可能带未闭合括号，契约 §8 要求不清洗）
+                Text(album.title)
+                  .fontSize(ThemeUtil.getFontSize('md'))
+                  .fontColor(ThemeUtil.getColor('textPrimary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(SafeUtil.text(album.artistName) + ' · ' + album.songCount.toString() + ' 首')
+                  .fontSize(ThemeUtil.getFontSize('xs'))
+                  .fontColor(ThemeUtil.getColor('textHint'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .margin({ top: 4 })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .margin({ left: ThemeUtil.getSpacing('md') })
+            }
+            .width('100%')
+            .height(76)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .onClick(() => NavUtil.push('pages/Album/AlbumDetailPage', { albumId: album.albumId }))
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
+          }
+        }, (album: Album) => album.albumId.toString())
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
       .padding({ bottom: Layout.PAGE_BOTTOM_INSET })
     }
   }

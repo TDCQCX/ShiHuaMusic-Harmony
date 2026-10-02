@@ -15,6 +15,7 @@ import { Comment, NavParams, PlaylistDetail, Song, TrackModel } from '../../type
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
+import { CommentSection } from '../../components/CommentSection';
 import { LoadingView } from '../../components/common/LoadingView';
 import { EmptyView } from '../../components/common/EmptyView';
 import { ErrorView } from '../../components/common/ErrorView';
@@ -34,6 +35,12 @@ struct PlaylistDetailPage {
   @State commentInput: string = '';
   @State submitting: boolean = false;
   @State currentTrackId: string = '';
+  /** 编辑歌单弹窗（仅 canEdit 时可达） */
+  @State showEditor: boolean = false;
+  @State editorTitle: string = '';
+  @State editorIntro: string = '';
+  @State editorPublic: boolean = true;
+  @State editorError: string = '';
 
   private playlistId: number = 0;
   private audioManager: AudioManager = AudioManager.getInstance();
@@ -79,6 +86,129 @@ struct PlaylistDetailPage {
 
   private isCollected(): boolean {
     return this.playlist !== null && this.playlist.likeStatus === 1;
+  }
+
+  /**
+   * 是否可编辑：**一律用接口返回的 canEdit**（契约 §4.3）。
+   * 匿名时恒为 false；官方歌单也恒为 false。
+   */
+  private canEdit(): boolean {
+    return this.playlist !== null && this.playlist.canEdit === true;
+  }
+
+  /** 管理歌单：编辑信息 / 删除（契约 §3.3；官方与别人的歌单 → code:1「您没有权限访问此资源」） */
+  private showManageActions(): void {
+    this.getUIContext().showActionSheet({
+      title: '歌单管理',
+      message: this.playlist !== null ? this.playlist.title : '',
+      autoCancel: true,
+      sheets: [
+        {
+          title: '编辑信息',
+          action: () => this.openEditor()
+        },
+        {
+          title: '删除歌单',
+          action: () => this.confirmDeletePlaylist()
+        }
+      ]
+    });
+  }
+
+  private openEditor(): void {
+    const detail: PlaylistDetail | null = this.playlist;
+    if (detail === null) {
+      return;
+    }
+    this.editorTitle = detail.title;
+    this.editorIntro = SafeUtil.text(detail.introduction);
+    this.editorPublic = detail.isPublic === undefined || detail.isPublic === 1;
+    this.editorError = '';
+    this.showEditor = true;
+  }
+
+  private async submitEditor(): Promise<void> {
+    const title: string = this.editorTitle.trim();
+    if (title.length === 0) {
+      this.editorError = '歌单标题不能为空';
+      return;
+    }
+    this.submitting = true;
+    this.editorError = '';
+    try {
+      const result = await ApiService.updateMyPlaylist({
+        playlistId: this.playlistId,
+        title: title,
+        introduction: this.editorIntro.trim(),
+        isPublic: this.editorPublic ? 1 : 0
+      });
+      if (result.code === 0) {
+        this.showEditor = false;
+        await this.load();
+        this.toast('已更新');
+      } else {
+        this.editorError = SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '更新失败';
+      }
+    } catch (error) {
+      console.error('更新歌单失败: ' + JSON.stringify(error));
+      this.editorError = '更新失败，请稍后重试';
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private confirmDeletePlaylist(): void {
+    this.getUIContext().showAlertDialog({
+      title: '删除歌单',
+      message: '确定删除这个歌单吗？歌单内的歌曲不会被删除。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除',
+        fontColor: ThemeUtil.getColor('error'),
+        action: () => this.doDeletePlaylist()
+      }
+    });
+  }
+
+  private async doDeletePlaylist(): Promise<void> {
+    try {
+      const result = await ApiService.deleteMyPlaylist(this.playlistId);
+      if (result.code === 0) {
+        this.toast('已删除');
+        // 歌单已不存在，直接返回上一页
+        NavUtil.back();
+      } else {
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '删除失败');
+      }
+    } catch (error) {
+      console.error('删除歌单失败: ' + JSON.stringify(error));
+      this.toast('删除失败，请稍后重试');
+    }
+  }
+
+  /** 从歌单移除某首歌（仅 canEdit 时可用，契约 §3.3） */
+  private removeSong(song: Song): void {
+    ApiService.removeSongFromPlaylist({ playlistId: this.playlistId, songIds: [song.songId] }).then((result) => {
+      if (result.code === 0) {
+        this.load();
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '已移除');
+      } else {
+        this.toast(SafeUtil.hasText(result.message) ? SafeUtil.text(result.message) : '移除失败');
+      }
+    }).catch((error: Error) => {
+      console.warn('移除歌曲失败: ' + JSON.stringify(error));
+      this.toast('移除失败，请稍后重试');
+    });
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1500 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
+    }
   }
 
   private playAll(): void {
@@ -150,11 +280,39 @@ struct PlaylistDetailPage {
         this.commentInput = '';
         await this.load();
         this.activeTab = 1;
+      } else {
+        this.showToast(result.message);
       }
     } catch (error) {
       console.error('发表评论失败: ' + JSON.stringify(error));
+      this.showToast('发表失败，请稍后重试');
     } finally {
       this.submitting = false;
+    }
+  }
+
+  /** 回复歌单评论；parentId 由 CommentSection 传入（始终是顶层评论 id） */
+  private submitReply(content: string, parentId: number): Promise<boolean> {
+    return ApiService.addPlaylistComment(this.playlistId, content, parentId).then((result) => {
+      if (result.code === 0) {
+        this.load();
+        this.showToast('回复成功');
+        return true;
+      }
+      this.showToast(result.message);
+      return false;
+    }).catch((error: Error) => {
+      console.error('回复失败: ' + JSON.stringify(error));
+      this.showToast('回复失败，请稍后重试');
+      return false;
+    });
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1500 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
     }
   }
 
@@ -235,12 +393,27 @@ struct PlaylistDetailPage {
             } else {
               ForEach(this.playlist.songs, (song: Song, index: number) => {
                 ListItem() {
-                  SongRow({
-                    song: song,
-                    index: index,
-                    active: this.currentTrackId === song.songId.toString(),
-                    onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex)
-                  })
+                  Row() {
+                    SongRow({
+                      song: song,
+                      index: index,
+                      active: this.currentTrackId === song.songId.toString(),
+                      onPlay: (item: Song, itemIndex: number) => this.playSong(item, itemIndex)
+                    })
+                      .layoutWeight(1)
+                    // 仅自己创建的歌单可移除单曲
+                    if (this.canEdit()) {
+                      Image($r('app.media.close'))
+                        .width(16)
+                        .height(16)
+                        .opacity(0.45)
+                        .padding(6)
+                        .margin({ right: ThemeUtil.getSpacing('sm') })
+                        .onClick(() => this.removeSong(song))
+                        .clickEffect({ level: ClickEffectLevel.LIGHT })
+                    }
+                  }
+                  .width('100%')
                 }
               }, (song: Song) => song.songId.toString())
             }
@@ -254,11 +427,16 @@ struct PlaylistDetailPage {
                   .height(200)
               }
             } else {
-              ForEach(this.playlist.comments, (comment: Comment) => {
-                ListItem() {
-                  this.commentItem(comment)
-                }
-              }, (comment: Comment) => comment.commentId.toString())
+              // 契约 §5：comments 只含顶层评论，两层渲染 + 展开回复交给 CommentSection
+              ListItem() {
+                CommentSection({
+                  comments: this.playlist.comments,
+                  onSubmitReply: (content: string, parentId: number) => this.submitReply(content, parentId),
+                  onRefresh: () => this.load(),
+                  onToast: (message: string) => this.showToast(message)
+                })
+                  .width('100%')
+              }
             }
           }
         }
@@ -271,6 +449,19 @@ struct PlaylistDetailPage {
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
 
+      // 编辑歌单弹窗（仅 canEdit 时可达，契约 §3.3）
+      if (this.showEditor) {
+        Column() {
+          Blank()
+            .layoutWeight(1)
+            .onClick(() => this.showEditor = false)
+          this.editorDialog()
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(ThemeUtil.getColor('overlay'))
+      }
+
       BottomPlayer()
         .width('92%')
         .margin({ bottom: ThemeUtil.getSpacing('sm') })
@@ -278,6 +469,81 @@ struct PlaylistDetailPage {
     .width('100%')
     .height('100%')
     .backgroundColor(ThemeUtil.getColor('background'))
+  }
+
+  @Builder
+  private editorDialog() {
+    Column() {
+      Text('编辑歌单')
+        .fontSize(ThemeUtil.getFontSize('lg'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeUtil.getColor('textPrimary'))
+        .width('100%')
+
+      TextInput({ placeholder: '歌单标题（必填）', text: this.editorTitle })
+        .width('100%')
+        .height(44)
+        .margin({ top: ThemeUtil.getSpacing('md') })
+        .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+        .borderRadius(ThemeUtil.getBorderRadius('sm'))
+        .fontSize(ThemeUtil.getFontSize('sm'))
+        .onChange((value: string) => this.editorTitle = value)
+
+      TextArea({ placeholder: '简介（可选）', text: this.editorIntro })
+        .width('100%')
+        .height(72)
+        .margin({ top: ThemeUtil.getSpacing('sm') })
+        .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+        .borderRadius(ThemeUtil.getBorderRadius('sm'))
+        .fontSize(ThemeUtil.getFontSize('sm'))
+        .onChange((value: string) => this.editorIntro = value)
+
+      Row() {
+        Text('公开歌单')
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('textPrimary'))
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.editorPublic })
+          .selectedColor(ThemeUtil.getColor('primary'))
+          .onChange((isOn: boolean) => this.editorPublic = isOn)
+      }
+      .width('100%')
+      .margin({ top: ThemeUtil.getSpacing('sm') })
+
+      if (this.editorError.length > 0) {
+        Text(this.editorError)
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('error'))
+          .width('100%')
+          .margin({ top: ThemeUtil.getSpacing('sm') })
+      }
+
+      Row({ space: ThemeUtil.getSpacing('md') }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('textSecondary'))
+          .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+          .borderRadius(ThemeUtil.getBorderRadius('full'))
+          .onClick(() => this.showEditor = false)
+        Button(this.submitting ? '保存中' : '保存')
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(ThemeUtil.getFontSize('sm'))
+          .fontColor(ThemeUtil.getColor('onPrimary'))
+          .backgroundColor(ThemeUtil.getColor('primary'))
+          .borderRadius(ThemeUtil.getBorderRadius('full'))
+          .enabled(!this.submitting && this.editorTitle.trim().length > 0)
+          .onClick(() => this.submitEditor())
+      }
+      .width('100%')
+      .margin({ top: ThemeUtil.getSpacing('lg') })
+    }
+    .width('100%')
+    .padding(ThemeUtil.getSpacing('lg'))
+    .backgroundColor(ThemeUtil.getColor('surface'))
+    .borderRadius({ topLeft: ThemeUtil.getBorderRadius('xl'), topRight: ThemeUtil.getBorderRadius('xl') })
   }
 
   @Builder
@@ -305,10 +571,28 @@ struct PlaylistDetailPage {
             .fontColor(ThemeUtil.getColor('textHint'))
             .margin({ top: ThemeUtil.getSpacing('sm') })
 
-          Text(this.playlist !== null ? this.playlist.songs.length.toString() + ' 首歌曲' : '')
-            .fontSize(ThemeUtil.getFontSize('xs'))
-            .fontColor(ThemeUtil.getColor('textHint'))
-            .margin({ top: 4 })
+          Row({ space: 6 }) {
+            Text(this.playlist !== null ? this.playlist.songs.length.toString() + ' 首歌曲' : '')
+              .fontSize(ThemeUtil.getFontSize('xs'))
+              .fontColor(ThemeUtil.getColor('textHint'))
+            // 契约 §4.3：playCount 是"歌单内歌曲 play_count 之和"，不是"歌单被播放次数"
+            if (this.playlist !== null && this.playlist.playCount !== undefined
+              && this.playlist.playCount !== null && this.playlist.playCount > 0) {
+              Text('· ' + FormatUtil.formatPlayCount(this.playlist.playCount) + ' 次播放')
+                .fontSize(ThemeUtil.getFontSize('xs'))
+                .fontColor(ThemeUtil.getColor('textHint'))
+            }
+            // 契约 §4.3：私密歌单标记（isPublic=0）
+            if (this.playlist !== null && this.playlist.isPublic !== undefined && this.playlist.isPublic === 0) {
+              Text('私密')
+                .fontSize(ThemeUtil.getFontSize('xs'))
+                .fontColor(ThemeUtil.getColor('textHint'))
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+                .borderRadius(ThemeUtil.getBorderRadius('sm'))
+            }
+          }
+          .margin({ top: 4 })
 
           Row({ space: ThemeUtil.getSpacing('sm') }) {
             Row({ space: 5 }) {
@@ -339,6 +623,25 @@ struct PlaylistDetailPage {
             .borderRadius(ThemeUtil.getBorderRadius('full'))
             .onClick(() => this.toggleCollect())
             .clickEffect({ level: ClickEffectLevel.LIGHT })
+
+            // 契约 §4.3：编辑入口**只看接口返回的 canEdit**，
+            // 不要自己比对 userId —— 匿名时 canEdit 恒 false，官方歌单与别人的歌单在客户端看起来一样
+            if (this.canEdit()) {
+              Row({ space: 5 }) {
+                Image($r('app.media.more'))
+                  .width(14)
+                  .height(14)
+                Text('管理')
+                  .fontSize(ThemeUtil.getFontSize('xs'))
+                  .fontColor(ThemeUtil.getColor('textPrimary'))
+              }
+              .height(34)
+              .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+              .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+              .borderRadius(ThemeUtil.getBorderRadius('full'))
+              .onClick(() => this.showManageActions())
+              .clickEffect({ level: ClickEffectLevel.LIGHT })
+            }
           }
           .margin({ top: ThemeUtil.getSpacing('md') })
         }

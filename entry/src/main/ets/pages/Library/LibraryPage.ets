@@ -427,6 +427,47 @@ export struct LibraryPage {
     }
     .width('100%')
     .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+
+    // 更多维度入口：日/周/总榜在 RankPage 里切换，这里给出专辑与风格的浏览入口
+    Row({ space: ThemeUtil.getSpacing('md') }) {
+      this.navCard('全部专辑', '按歌手与发行时间', () => NavUtil.push('pages/Album/AlbumListPage'))
+      this.navCard('风格浏览', '按音乐风格找歌', () => NavUtil.push('pages/Style/StylePage'))
+    }
+    .width('100%')
+    .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md'), top: ThemeUtil.getSpacing('sm') })
+  }
+
+  @Builder
+  private navCard(title: string, subtitle: string, onTap: () => void) {
+    Column() {
+      Text(title)
+        .fontSize(ThemeUtil.getFontSize('md'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeUtil.getColor('textPrimary'))
+      Text(subtitle)
+        .fontSize(ThemeUtil.getFontSize('xs'))
+        .fontColor(ThemeUtil.getColor('textHint'))
+        .margin({ top: 4 })
+      Row({ space: 3 }) {
+        Text('去看看')
+          .fontSize(ThemeUtil.getFontSize('xs'))
+          .fontColor(ThemeUtil.getColor('primary'))
+        Image($r('app.media.arrow_right'))
+          .width(11)
+          .height(11)
+          .opacity(0.8)
+      }
+      .margin({ top: ThemeUtil.getSpacing('sm') })
+    }
+    .layoutWeight(1)
+    .height(96)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Start)
+    .padding(ThemeUtil.getSpacing('md'))
+    .backgroundColor(ThemeUtil.getColor('surface'))
+    .borderRadius(ThemeUtil.getBorderRadius('lg'))
+    .onClick(() => onTap())
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
   @Builder

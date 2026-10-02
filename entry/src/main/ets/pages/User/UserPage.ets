@@ -350,6 +350,8 @@ export struct UserPage {
         if (title === '我的音乐') {
           this.menuEntry($r('app.media.history'), '最近播放', () => this.requireLogin(() => NavUtil.push('pages/RecentPlay/RecentPlayPage')))
           this.divider()
+          this.menuEntry($r('app.media.sequence_play'), '听歌统计', () => this.requireLogin(() => NavUtil.push('pages/ListenStats/ListenStatsPage')))
+          this.divider()
           this.menuEntry($r('app.media.playlist'), '我的歌单', () => this.requireLogin(() => NavUtil.push('pages/MyPlaylists/MyPlaylistsPage')))
           this.divider()
           this.menuEntry($r('app.media.like'), '我的喜欢', () => this.requireLogin(() => NavUtil.push('pages/MyFavorites/MyFavoritesPage')))

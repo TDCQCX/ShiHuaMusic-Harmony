@@ -131,6 +131,35 @@ export struct IndexPage {
     }
   }
 
+  /**
+   * 随便听听（契约 §3.7）：拉一批随机歌曲，**整段替换队列并立即播放**。
+   * 与「猜你喜欢」的区别：那个是推荐列表，这个是明确的"随机播一首"入口。
+   */
+  private async playRandom(): Promise<void> {
+    try {
+      const result = await ApiService.getRandomSongs(20);
+      if (result.code !== 0 || !result.data || result.data.length === 0) {
+        this.showToast('暂时没有可播放的歌曲');
+        return;
+      }
+      const tracks: TrackModel[] = TrackMapper.fromSongs(result.data);
+      this.audioManager.setTrackList(tracks, 0);
+      this.audioManager.play(0);
+      this.globalData.addRecentPlay(tracks[0]);
+    } catch (error) {
+      console.error('随机播放失败: ' + JSON.stringify(error));
+      this.showToast('随机播放失败，请稍后重试');
+    }
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    } catch (error) {
+      console.warn('提示弹窗失败: ' + JSON.stringify(error));
+    }
+  }
+
   build() {
     Column() {
       this.buildHeader()
@@ -199,6 +228,7 @@ export struct IndexPage {
         .layoutWeight(1)
 
         Row({ space: ThemeUtil.getSpacing('sm') }) {
+          this.buildIconButton($r('app.media.random'), () => this.playRandom())
           this.buildIconButton($r('app.media.search'), () => NavUtil.push('pages/Search/SearchPage'))
           this.buildIconButton($r('app.media.user'), () => TabManager.setTab(2))
         }

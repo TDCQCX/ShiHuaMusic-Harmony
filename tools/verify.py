@@ -33,6 +33,54 @@ ETS = ROOT / 'entry' / 'src' / 'main' / 'ets'
 BASELINE_PATH = ROOT / 'tools' / 'baseline.json'
 RESULT_PATH = ROOT / 'tools' / '.last-verify.json'
 
+# ---------------------------------------------------------------- 契约冻结清单
+
+# 契约 `增量开发计划/CONTRACT-FROZEN.md`（2026-10-02 冻结）登记的全部端点，
+# 与 ApiService.ets 的实际调用一一对应。**这份清单只在契约变更时才改**，
+# 不随 `--init` 重新冻结 —— 否则"契约"就退化成"当前代码的快照"，失去约束力。
+CONTRACT_API_PATHS = (
+    # 用户
+    '/user/login', '/user/logout', '/user/sendVerificationCode', '/user/register',
+    '/user/resetUserPassword', '/user/getUserInfo', '/user/updateUserInfo',
+    '/user/updateUserPassword', '/user/deleteAccount',
+    # 内容
+    '/banner/getBannerList', '/playlist/getRecommendedPlaylists',
+    '/song/getRecommendedSongs', '/song/getAllSongs', '/song/getSongDetail/',
+    '/song/getSongLyric/', '/artist/getAllArtists', '/artist/getRandomArtists',
+    '/artist/getArtistDetail/', '/playlist/getAllPlaylists', '/playlist/getPlaylistDetail/',
+    # 收藏
+    '/favorite/getFavoriteSongs', '/favorite/collectSong', '/favorite/cancelCollectSong',
+    '/favorite/getFavoritePlaylists', '/favorite/collectPlaylist', '/favorite/cancelCollectPlaylist',
+    # 评论
+    '/comment/addSongComment', '/comment/addPlaylistComment', '/comment/likeComment/',
+    '/comment/cancelLikeComment/', '/comment/deleteComment/', '/comment/getUserComments',
+    '/comment/getCommentReplies/',
+    # 播放历史
+    '/history/recordPlay', '/history/getPlayHistory', '/history/getPlayHistoryCount',
+    '/history/deleteHistory/', '/history/clearHistory', '/history/getRecentFrequent',
+    # 风格
+    '/style/getAllStyles', '/genre/getStylesBySong/', '/genre/getSongsByStyle',
+    # 反馈
+    '/feedback/addFeedback',
+    # 本轮新增：热度与榜单（契约 §3.1）
+    '/song/getHotSongs', '/song/getNewSongs', '/song/getPlayRank',
+    '/song/reportPlay', '/user/getListenRank',
+    # 本轮新增：专辑（契约 §3.2）
+    '/album/getAllAlbums', '/album/getAlbumDetail/', '/album/getArtistAlbums/',
+    # 本轮新增：用户歌单（契约 §3.3）
+    '/playlist/createMyPlaylist', '/playlist/updateMyPlaylist', '/playlist/deleteMyPlaylist/',
+    '/playlist/addSongToPlaylist', '/playlist/removeSongFromPlaylist',
+    '/playlist/sortPlaylistSongs', '/playlist/getMyPlaylists', '/playlist/getPlaylistStatus/',
+    # 本轮新增：搜索（契约 §3.5）
+    '/search/getHotKeywords', '/search/globalSearch',
+    # 本轮新增：随机 / 相似 / 批量（契约 §3.7）
+    '/song/getRandomSongs', '/song/getSimilarSongs/', '/song/getSongsByIds',
+    # 本轮新增：听歌统计 / 报告 / 主页（契约 §3.8）
+    '/user/getUserStats', '/user/getListenReport', '/user/getUserProfile/',
+    # 本轮新增：频谱（契约 §3.9）
+    '/song/getSpectrum/',
+)
+
 # ---------------------------------------------------------------- 源码指纹
 
 # 指纹范围写死，不做全仓库扫描：扫描范围一变，指纹就失去可比性。
@@ -137,6 +185,7 @@ def collect_baseline():
 
     return {
         'ets_file_count': len(files),
+        'known_files': sorted(src.keys()),
         'entry_pages': entry_pages,
         'routes': sorted(routes),
         'tab_child_pages': ['pages/Index/IndexPage', 'pages/Library/LibraryPage', 'pages/User/UserPage'],
@@ -163,9 +212,13 @@ def run_checks(base):
     files = list(src.keys())
 
     # ---- S 结构 ----
-    check('S1 文件规模',
-          len(files) == base['ets_file_count'],
-          f"{len(files)} 个 .ets（基线 {base['ets_file_count']}）")
+    # 文件数会随开发增长，所以不比对"数量相等"，而是要求
+    # **基线里登记的文件一个都没少**（防止误删/漏提交）。
+    removed_files = [p for p in base['known_files'] if p not in src]
+    check('S1 基线登记的文件都在（无静默删除）',
+          not removed_files,
+          f"{len(files)} 个 .ets（基线登记 {len(base['known_files'])}）"
+          + (f'  丢失={removed_files}' if removed_files else ''))
 
     entry_pages = sorted(
         pathlib.Path(f).relative_to('entry/src/main/ets').with_suffix('').as_posix()
@@ -189,11 +242,11 @@ def run_checks(base):
             tab_issues.append(f'{page} 不应有 pageTransition')
     check('S3 Tab 子页无 @Entry / 无 pageTransition', not tab_issues, '; '.join(tab_issues) or '3 个 Tab 子页均正确')
 
-    missing_pt = [p for p in base['entry_pages']
-                  if 'pageTransition()' not in src.get(f'entry/src/main/ets/{p}.ets', '')]
-    check('S4 全部路由页有 pageTransition', not missing_pt, '; '.join(missing_pt) or f'{len(base["entry_pages"])} 个路由页齐全')
+    # S4/S5 以**当前路由表**为准（新增页面必须自动纳入检查）
+    missing_pt = [p for p in routes if 'pageTransition()' not in src.get(f'entry/src/main/ets/{p}.ets', '')]
+    check('S4 全部路由页有 pageTransition', not missing_pt, '; '.join(missing_pt) or f'{len(routes)} 个路由页齐全')
 
-    need_theme = [f'entry/src/main/ets/{p}.ets' for p in base['entry_pages'] + base['tab_child_pages']]
+    need_theme = [f'entry/src/main/ets/{p}.ets' for p in routes + base['tab_child_pages']]
     need_theme.append('entry/src/main/ets/components/BottomPlayer.ets')
     missing_theme = [f for f in need_theme if 'themeVersion' not in src.get(f, '')]
     check('S5 页面与底部播放器订阅 themeVersion', not missing_theme, '; '.join(missing_theme) or f'{len(need_theme)} 个文件均有订阅')
@@ -283,23 +336,94 @@ def run_checks(base):
     # ---- A 接口 ----
     api_src = src['entry/src/main/ets/api/ApiService.ets']
     api_now = sorted(set(re.findall(r"'(/[a-zA-Z][^']*)'", api_src)))
-    check('A1 接口路径集合未变',
-          api_now == base['api_paths'],
-          f'{len(api_now)} 个路径' +
-          ('' if api_now == base['api_paths'] else
-           f'  新增={sorted(set(api_now) - set(base["api_paths"]))} 删除={sorted(set(base["api_paths"]) - set(api_now))}'))
+    # 契约冻结后路径会增长，因此不再要求"与基线完全一致"，
+    # 改为要求"全部落在契约登记的路径集合内" + 报告本轮的增删。
+    contract_paths = set(CONTRACT_API_PATHS)
+    unknown = sorted(set(api_now) - contract_paths)
+    not_used = sorted(contract_paths - set(api_now))
+    check('A1 接口路径都在契约登记内',
+          not unknown,
+          f'{len(api_now)} 个路径，契约登记 {len(contract_paths)} 个'
+          + (f'  未登记={unknown}' if unknown else '（无未登记路径）')
+          + (f'  已登记未使用={len(not_used)} 个' if not_used else ''))
 
     url_literal = []
     for f in files:
         if not (f.startswith('entry/src/main/ets/pages/') or f.startswith('entry/src/main/ets/components/')):
             continue
         for i, line in enumerate(src[f].splitlines(), 1):
-            if re.search(r"'/(song|user|playlist|artist|favorite|comment|history|style|genre|banner|feedback)/", line):
+            if re.search(r"'/(song|user|playlist|artist|favorite|comment|history|style|genre|banner|feedback|album|search)/", line):
                 # 头像上传走 request.uploadFile，非 HttpUtil，属既有例外
                 if 'updateUserAvatar' in line:
                     continue
                 url_literal.append(f'{f}:{i}')
     check('A2 页面不手写接口 URL', not url_literal, '; '.join(url_literal) or '唯一例外：UserEditPage 头像上传')
+
+    # ---- K 契约口径（2026-10-02 指数契约冻结后新增） ----
+    gdm = src.get('entry/src/main/ets/utils/GlobalDataManager.ets', '')
+    threshold = re.search(r'PLAY_REPORT_THRESHOLD_MS\s*:\s*number\s*=\s*(\d+)', gdm)
+    check('K1 播放上报阈值 = 30 秒（契约 §2）',
+          threshold is not None and threshold.group(1) == '30000',
+          f"PLAY_REPORT_THRESHOLD_MS = {threshold.group(1) if threshold else '(缺失)'}")
+
+    # 上报必须挂在进度累计上，不能挂在 trackChange 上（契约 §2 与 HANDOFF 7.5 都明确）
+    report_on_progress = 'onProgress(this.progressListener)' in gdm
+    report_on_track = re.search(r'onTrackChanged\(track: TrackModel\)[^}]{0,400}reportPlayToCloud', gdm, re.S) is not None
+    check('K2 播放上报挂在进度累计、不在 trackChange 上（契约 §2）',
+          report_on_progress and not report_on_track,
+          f'onProgress 注册={report_on_progress} / trackChange 内直接上报={report_on_track}')
+
+    # 契约 §2：登录走 /history/recordPlay，匿名走 /song/reportPlay
+    both_channels = 'ApiService.recordPlay' in gdm and 'ApiService.reportPlay' in gdm
+    check('K3 双上报通道（登录 recordPlay / 匿名 reportPlay）',
+          both_channels,
+          '两条通道都在' if both_channels else '缺少匿名或登录通道')
+
+    # 契约 §7：真实频谱不可用时必须回退模拟动画，不能显示空白
+    pdp = src.get('entry/src/main/ets/pages/PlayDetail/PlayDetailPage.ets', '')
+    has_fallback = re.search(r'if \(data === null\)\s*\{\s*return this\.barHeight\(', pdp) is not None
+    check('K4 频谱保留模拟动画兜底（契约 §7）', has_fallback,
+          '有 fallback 分支（无频谱时调 barHeight 模拟）' if has_fallback else '缺少回退模拟实现')
+
+    # 契约 §4.3：歌单可编辑性一律用接口的 canEdit，不得自己比对 userId。
+    # 只看**页面与组件**：types/common.ets 的字段声明、ApiService 的路由参数
+    # 里出现 userId 都是正常的。
+    canedit_bad = []
+    for f in files:
+        if not (f.startswith('entry/src/main/ets/pages/') or f.startswith('entry/src/main/ets/components/')):
+            continue
+        if 'canEdit' not in src[f]:
+            continue
+        for i, line in enumerate(src[f].splitlines(), 1):
+            if 'userId' in line and 'canEdit' not in line and not line.strip().startswith('//'):
+                canedit_bad.append(f'{f}:{i}')
+    check('K5 歌单编辑权限用 canEdit，不自己比对 userId（契约 §4.3）',
+          not canedit_bad, '; '.join(canedit_bad) or '页面里未发现用 userId 自行判断权限')
+
+    # 契约 §4.4：评论两层结构 → 顶层判定必须看 parentId（回复的回复挂顶层祖先）
+    cs = src.get('entry/src/main/ets/components/CommentSection.ets', '')
+    top_id_rule = re.search(r'parentId === null \|\| comment\.parentId === undefined', cs) is not None
+    uses_reply_count = 'replyCount' in cs and 'replies' in cs
+    check('K6 评论按 parentId 定位顶层 + 用 replyCount/replies（契约 §4.4）',
+          top_id_rule and uses_reply_count,
+          f'parentId 顶层判定={top_id_rule} / replyCount+replies={uses_reply_count}')
+
+    # 契约 §5：详情接口只返回顶层评论，必须有"查看全部 N 条回复"入口
+    view_all = re.search(r"'查看全部 ' \+ this\.replyCountOf\(comment\)\.toString\(\) \+ ' 条回复'", cs) is not None
+    fetch_replies = 'ApiService.getCommentReplies' in cs
+    check('K7 有「查看全部 N 条回复」入口（契约 §5 破坏性变更）',
+          view_all and fetch_replies,
+          f'入口文案={view_all} / 拉取接口={fetch_replies}')
+
+    # 契约 §4.8：新增 VO 类型必须落在 types/common.ets，不在页面就地声明
+    required_types = ('Album', 'AlbumDetail', 'HotKeyword', 'Spectrum', 'ListenReport',
+                      'UserStats', 'UserProfile', 'SearchAll')
+    common_src = src.get('entry/src/main/ets/types/common.ets', '')
+    missing_types = [t for t in required_types
+                     if re.search(r'export interface ' + t + r'\b', common_src) is None]
+    check('K8 契约新增 VO 定义在 types/common.ets（契约 §4.8）',
+          not missing_types,
+          '; '.join(missing_types) or f'{len(required_types)} 个新类型都在')
 
     # ---- P 仓库卫生 ----
     try:

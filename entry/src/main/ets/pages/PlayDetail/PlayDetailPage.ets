@@ -11,9 +11,12 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { FormatUtil } from '../../utils/FormatUtil';
+import { TrackMapper } from '../../utils/TrackMapper';
 import { ImageSaver } from '../../utils/ImageSaver';
 import { LyricShareCard } from '../../utils/LyricShareCard';
-import { LrcLine, PlayMode, SongLyric, TrackModel } from '../../types/common';
+import { SpectrumUtil, SpectrumData } from '../../utils/SpectrumUtil';
+import { ShareUtil } from '../../utils/ShareUtil';
+import { LrcLine, PlayMode, Song, SongLyric, TrackModel } from '../../types/common';
 import { LrcParser } from '../../utils/LrcParser';
 import { NavBar } from '../../components/common/NavBar';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -45,6 +48,12 @@ struct PlayDetailPage {
   @State currentLyricIndex: number = -1;
   /** 是否有时间轴：无时间轴时按纯文本滚动，不做高亮 */
   @State lyricSynced: boolean = false;
+  /** 真实频谱数据；null 表示该曲无频谱或未加载完成（此时用模拟动画兜底） */
+  @State spectrum: SpectrumData | null = null;
+  /** 相似歌曲（契约 §3.7）；空数组表示没拉到或没有 */
+  @State similarSongs: Song[] = [];
+  /** 相似推荐抽屉 */
+  @State showSimilar: boolean = false;
 
   private audioManager: AudioManager = AudioManager.getInstance();
   /** 歌词列表滚动控制器：用于让当前行居中 */
@@ -88,8 +97,10 @@ struct PlayDetailPage {
     this.likeStatus = track.likeStatus;
     this.barSeed = this.seedOf(track.id);
     this.progress = 0;
-    // 切歌后重新拉取歌词并复位高亮
+    // 切歌后重新拉取歌词、频谱与相似歌曲，并复位高亮
     this.loadLyric(track.id);
+    this.loadSpectrum(track.id);
+    this.loadSimilar(track.id);
   };
 
   private modeListener: (mode: PlayMode) => void = (mode: PlayMode) => {
@@ -109,6 +120,8 @@ struct PlayDetailPage {
       this.duration = this.audioManager.getDuration();
       this.progress = this.audioManager.getCurrentTime();
       this.loadLyric(track.id);
+      this.loadSpectrum(track.id);
+      this.loadSimilar(track.id);
     }
     this.playMode = this.audioManager.getPlayMode();
     this.isPlaying = this.audioManager.isPlaying();
@@ -126,6 +139,51 @@ struct PlayDetailPage {
     this.stopRotation();
     this.stopSpectrum();
     this.clearDiscTapTimer();
+  }
+
+  /**
+   * 加载真实频谱（契约 §3.9）。
+   * 失败或无频谱时把 spectrum 置空 —— UI 会自动回退到模拟动画，不做任何区分提示。
+   */
+  private async loadSpectrum(songId: string): Promise<void> {
+    const numericId: number = Number(songId);
+    if (isNaN(numericId) || numericId <= 0) {
+      this.spectrum = null;
+      return;
+    }
+    const data: SpectrumData | null = await SpectrumUtil.fetch(numericId);
+    // 期间可能已切歌：只在仍是同一首时应用
+    const current: TrackModel | null = this.currentTrack;
+    if (current !== null && current.id === songId) {
+      this.spectrum = data;
+    }
+  }
+
+  /** 加载相似歌曲（契约 §3.7）；失败静默，不显示该区块 */
+  private async loadSimilar(songId: string): Promise<void> {
+    const numericId: number = Number(songId);
+    if (isNaN(numericId) || numericId <= 0) {
+      this.similarSongs = [];
+      return;
+    }
+    try {
+      const result = await ApiService.getSimilarSongs(numericId, 6);
+      const current: TrackModel | null = this.currentTrack;
+      if (current !== null && current.id !== songId) {
+        return;
+      }
+      this.similarSongs = result.code === 0 && result.data ? result.data : [];
+    } catch (error) {
+      console.warn('加载相似歌曲失败: ' + JSON.stringify(error));
+      this.similarSongs = [];
+    }
+  }
+
+  /** 播放相似歌曲里的某一首：整段替换为相似歌曲队列 */
+  private playSimilar(song: Song, index: number): void {
+    const tracks: TrackModel[] = TrackMapper.fromSongs(this.similarSongs);
+    this.audioManager.setTrackList(tracks, index);
+    this.audioManager.play(index);
   }
 
   /**
@@ -259,6 +317,18 @@ struct PlayDetailPage {
       this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
     } catch (error) {
       console.warn('提示弹窗失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /** 系统分享当前歌曲（㉔）；不可用时提示，不影响播放 */
+  private async shareSong(): Promise<void> {
+    const track: TrackModel | null = this.currentTrack;
+    if (track === null) {
+      return;
+    }
+    const ok: boolean = await ShareUtil.shareSong(track.title, track.artist, track.album);
+    if (!ok) {
+      this.toast('当前设备不支持系统分享');
     }
   }
 
@@ -413,6 +483,12 @@ struct PlayDetailPage {
     .linearGradient({
       angle: 180,
       colors: [[ThemeUtil.getColor('background'), 0], [ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.10), 1]]
+    })
+    .bindSheet($$this.showSimilar, this.similarSheet(), {
+      height: 420,
+      showClose: false,
+      dragBar: true,
+      backgroundColor: ThemeUtil.getColor('surface')
     })
   }
 
@@ -589,7 +665,7 @@ struct PlayDetailPage {
         (index: number) => {
           Column()
             .width(4)
-            .height(this.barHeight(index, 24))
+            .height(this.barHeightOf(index, 24))
             .borderRadius(2)
             .backgroundColor(ThemeUtil.getColor('primary'))
             .opacity(0.35 + 0.55 * (1 - Math.abs(index - 11.5) / 11.5))
@@ -601,6 +677,25 @@ struct PlayDetailPage {
     .alignItems(VerticalAlign.Bottom)
     .justifyContent(FlexAlign.Center)
     .margin({ top: ThemeUtil.getSpacing('xl') })
+  }
+
+  /**
+   * 频谱柱高。
+   *
+   * 有真实频谱数据时按当前播放位置取帧（契约 §7）；否则回退到模拟动画。
+   * UI 上不做区分 —— 契约明确要求「无频谱时回退模拟，不要显示空白」。
+   */
+  private barHeightOf(index: number, total: number): number {
+    const data: SpectrumData | null = this.spectrum;
+    if (data === null) {
+      return this.barHeight(index, total);
+    }
+    const bands: number[] = SpectrumUtil.bandsAt(data, this.progress);
+    if (index >= bands.length) {
+      return 4;
+    }
+    // 0..255 → 4..54（与模拟动画的高度区间保持一致，切换时不会跳变）
+    return Math.max(4, 4 + (bands[index] / 255) * 50);
   }
 
   @Builder
@@ -685,7 +780,7 @@ struct PlayDetailPage {
       .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
       .margin({ top: ThemeUtil.getSpacing('md') })
 
-      Row() {
+      Row({ space: ThemeUtil.getSpacing('lg') }) {
         Row({ space: 5 }) {
           Image($r('app.media.comment'))
             .width(15)
@@ -701,6 +796,36 @@ struct PlayDetailPage {
           }
         })
         .clickEffect({ level: ClickEffectLevel.LIGHT })
+
+        // 系统分享（㉔）：拉起系统分享面板
+        Row({ space: 5 }) {
+          Image($r('app.media.share'))
+            .width(15)
+            .height(15)
+          Text('分享')
+            .fontSize(ThemeUtil.getFontSize('sm'))
+            .fontColor(ThemeUtil.getColor('textSecondary'))
+        }
+        .padding(ThemeUtil.getSpacing('sm'))
+        .onClick(() => this.shareSong())
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
+
+        // 相似推荐入口：有数据才显示，避免空入口点了没反应
+        if (this.similarSongs.length > 0) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.music_note_list'))
+              .fontSize(15)
+              .fontColor([ThemeUtil.getColor('textSecondary')])
+            Text('相似推荐')
+              .fontSize(ThemeUtil.getFontSize('sm'))
+              .fontColor(ThemeUtil.getColor('textSecondary'))
+          }
+          .padding(ThemeUtil.getSpacing('sm'))
+          .onClick(() => {
+            this.showSimilar = true;
+          })
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
+        }
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
@@ -708,5 +833,86 @@ struct PlayDetailPage {
     }
     .width('100%')
     .padding({ top: ThemeUtil.getSpacing('md') })
+  }
+
+  /**
+   * 相似推荐抽屉（契约 §3.7）。
+   * 用底部抽屉而不是往页面里塞列表：播放页的主体是唱片与歌词，
+   * 新增区块会挤压它们的居中布局。
+   */
+  @Builder
+  private similarSheet() {
+    Column() {
+      Row() {
+        Column() {
+          Text('相似推荐')
+            .fontSize(ThemeUtil.getFontSize('md'))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ThemeUtil.getColor('textPrimary'))
+          Text('根据风格推荐 ' + this.similarSongs.length.toString() + ' 首')
+            .fontSize(ThemeUtil.getFontSize('xs'))
+            .fontColor(ThemeUtil.getColor('textHint'))
+            .margin({ top: 2 })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Image($r('app.media.close'))
+          .width(20)
+          .height(20)
+          .padding(ThemeUtil.getSpacing('sm'))
+          .onClick(() => {
+            this.showSimilar = false;
+          })
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
+      }
+      .width('100%')
+      .padding({ left: ThemeUtil.getSpacing('lg'), right: ThemeUtil.getSpacing('sm'), top: ThemeUtil.getSpacing('md') })
+
+      List() {
+        ForEach(this.similarSongs, (song: Song, index: number) => {
+          ListItem() {
+            Row() {
+              Image(SafeUtil.image(song.coverUrl, $r('app.media.default_cover')))
+                .width(44)
+                .height(44)
+                .borderRadius(ThemeUtil.getBorderRadius('sm'))
+                .objectFit(ImageFit.Cover)
+                .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
+              Column() {
+                Text(song.songName)
+                  .fontSize(ThemeUtil.getFontSize('sm'))
+                  .fontColor(ThemeUtil.getColor('textPrimary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(song.artistName)
+                  .fontSize(ThemeUtil.getFontSize('xs'))
+                  .fontColor(ThemeUtil.getColor('textHint'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .margin({ top: 2 })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .margin({ left: ThemeUtil.getSpacing('sm') })
+            }
+            .width('100%')
+            .height(60)
+            .padding({ left: ThemeUtil.getSpacing('md'), right: ThemeUtil.getSpacing('md') })
+            .onClick(() => {
+              this.playSimilar(song, index);
+              this.showSimilar = false;
+            })
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
+          }
+        }, (song: Song) => song.songId.toString())
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .divider({ strokeWidth: 1, color: ThemeUtil.getColor('divider') })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeUtil.getColor('surface'))
   }
 }

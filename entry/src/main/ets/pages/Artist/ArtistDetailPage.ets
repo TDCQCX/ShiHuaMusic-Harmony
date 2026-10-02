@@ -121,6 +121,31 @@ struct ArtistDetailPage {
                 .fontWeight(FontWeight.Bold)
                 .fontColor(ThemeUtil.getColor('textPrimary'))
               Blank()
+              // 契约 §4.6：albumCount 无专辑时为 0（不是 null）；有这个入口才能进专辑维度
+              if (this.artist !== null && this.artist.albumCount !== undefined && this.artist.albumCount > 0) {
+                Row({ space: 3 }) {
+                  Text(this.artist.albumCount.toString() + ' 张专辑')
+                    .fontSize(ThemeUtil.getFontSize('xs'))
+                    .fontColor(ThemeUtil.getColor('primary'))
+                  Image($r('app.media.arrow_right'))
+                    .width(11)
+                    .height(11)
+                    .opacity(0.8)
+                }
+                .padding({ left: ThemeUtil.getSpacing('sm'), right: ThemeUtil.getSpacing('sm'), top: 4, bottom: 4 })
+                .backgroundColor(ThemeUtil.hexToRgba(ThemeUtil.getColor('primary'), 0.10))
+                .borderRadius(ThemeUtil.getBorderRadius('full'))
+                .margin({ right: ThemeUtil.getSpacing('sm') })
+                .onClick(() => {
+                  if (this.artist !== null) {
+                    NavUtil.push('pages/Album/AlbumListPage', {
+                      artistId: this.artist.artistId,
+                      artistName: this.artist.artistName
+                    });
+                  }
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT })
+              }
               Text(this.artist !== null ? this.artist.songs.length.toString() + ' 首' : '')
                 .fontSize(ThemeUtil.getFontSize('xs'))
                 .fontColor(ThemeUtil.getColor('textHint'))

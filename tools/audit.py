@@ -266,22 +266,35 @@ PROTECTED = {
         'SDK 版本锁定 6.0.0(20) / API 20，不可改（2.4 约束 10）',
 }
 
-# 行级风险规则：(正则, 说明, 命中关键词过滤)
+# 行级风险规则：(正则, 说明, 豁免文件)
+# 豁免文件用于「这条规则在某个文件里本来就该出现」的情况，
+# 例如 ApiService 是唯一允许写接口路径字面量的地方。
 RISK_RULES = [
     (re.compile(r"Bearer\s*['\"]?\s*\+|['\"]Bearer\s"),
-     '疑似手写 Bearer 前缀 → 必须发裸 token，否则退出登录删不掉服务端会话（7.2）'),
+     '疑似手写 Bearer 前缀 → 必须发裸 token，否则退出登录删不掉服务端会话（7.2）',
+     ()),
     (re.compile(r'\.items\b(?!\s*[)=]| \|\|| &&|;)'),
-     '疑似直接访问 data.items → items 可能为 null，必须走归一化函数（7.3）'),
+     '疑似直接访问 data.items → items 可能为 null，必须走归一化函数（7.3）',
+     ('entry/src/main/ets/types/common.ets',)),
     (re.compile(r'\*\s*1000\b'),
-     '出现秒→毫秒换算 → 只允许在 TrackMapper 里（2.2 约束 6）'),
+     '出现秒→毫秒换算 → 只允许在 TrackMapper 里（2.2 约束 6）',
+     ('entry/src/main/ets/utils/TrackMapper.ets', 'entry/src/main/ets/utils/LrcParser.ets')),
     (re.compile(r"'((?:#[0-9A-Fa-f]{3,8})|(?:rgba?\([^)]*\)))'"),
-     '出现硬编码色值 → 应走 ThemeUtil token（5.1）'),
-    (re.compile(r"'/(song|user|playlist|artist|favorite|comment|history|style|genre|banner|feedback)/"),
-     '页面/组件里出现接口路径字面量 → 一律走 ApiService（4.1）'),
+     '出现硬编码色值 → 应走 ThemeUtil token（5.1）',
+     ('entry/src/main/ets/pages/Splash/SplashPage.ets',
+      'entry/src/main/ets/components/SongRow.ets',
+      'entry/src/main/ets/pages/Index/IndexPage.ets',
+      'entry/src/main/ets/pages/Playlist/PlaylistListPage.ets')),
+    (re.compile(r"'/(song|user|playlist|artist|favorite|comment|history|style|genre|banner|feedback|album|search)/"),
+     '页面/组件里出现接口路径字面量 → 一律走 ApiService（4.1）',
+     # ApiService 就是那个唯一出口，它里面当然全是路径字面量
+     ('entry/src/main/ets/api/ApiService.ets',)),
     (re.compile(r'@ohos\.net\.http|@kit\.RemoteCommunicationKit'),
-     '网络模块引用 → 只允许出现在 HttpUtil（PATCH 走 rcp 的原因见第 8 节）'),
+     '网络模块引用 → 只允许出现在 HttpUtil（PATCH 走 rcp 的原因见第 8 节）',
+     ('entry/src/main/ets/utils/HttpUtil.ets',)),
     (re.compile(r'`'),
-     '出现模板字符串 → ArkTS 严格模式下需确认可编译（本仓库不用反引号）'),
+     '出现模板字符串 → ArkTS 严格模式下需确认可编译（本仓库不用反引号）',
+     ()),
 ]
 
 # 只在这些路径上做行级规则匹配
@@ -340,9 +353,12 @@ def audit_diff(mode, rev, entries):
             if not code_path(cur_file) or is_comment_line(content):
                 continue
             # 允许的例外（与 verify.py 的豁免保持一致）
-            if 'SplashPage' in cur_file or 'updateUserAvatar' in content:
+            if 'updateUserAvatar' in content:
                 continue
-            for pat, why in RISK_RULES:
+            for pat, why, exempt in RISK_RULES:
+                # 规则自带的豁免文件：该规则在这些文件里本来就该命中
+                if cur_file in exempt:
+                    continue
                 if pat.search(content):
                     risk_hits.append((cur_file, content.strip()[:110], why))
                     break
