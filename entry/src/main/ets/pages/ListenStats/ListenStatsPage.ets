@@ -18,7 +18,6 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { FormatUtil } from '../../utils/FormatUtil';
 import {
   DailyTrendPoint, ListenReport, NameCount, PlayHistory, TrackModel
 } from '../../types/common';
@@ -186,6 +185,19 @@ struct ListenStatsPage {
       }
     });
     return max === 0 ? 1 : max;
+  }
+
+  /**
+   * 趋势柱高。
+   * 独立成方法是为了避免在 ForEach 闭包里写 `this.report!.dailyTrend`
+   * —— ArkTS 不支持非空断言，且 null 收窄跨不进闭包。
+   */
+  private trendBarHeight(point: DailyTrendPoint): number {
+    const report: ListenReport | null = this.report;
+    if (report === null) {
+      return 6;
+    }
+    return 6 + point.count / this.maxTrendCount(report.dailyTrend) * 60;
   }
 
   pageTransition() {
@@ -414,10 +426,12 @@ struct ListenStatsPage {
                 .width('100%')
                 .margin({ bottom: ThemeUtil.getSpacing('sm') })
               Row({ space: 3 }) {
+                // ArkTS 不支持非空断言（!），且 this.report 的收窄跨不进闭包，
+                // 因此在这里先取出局部变量，闭包内只用它
                 ForEach(this.report.dailyTrend, (point: DailyTrendPoint) => {
                   Column()
                     .width(6)
-                    .height(6 + point.count / this.maxTrendCount(this.report!.dailyTrend) * 60)
+                    .height(this.trendBarHeight(point))
                     .borderRadius(3)
                     .backgroundColor(ThemeUtil.getColor('primary'))
                 }, (point: DailyTrendPoint) => point.date)

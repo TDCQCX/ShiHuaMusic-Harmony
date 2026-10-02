@@ -54,12 +54,17 @@ export class GlobalDataManager {
   private progressListenerRegistered: boolean = false;
 
   // ===== 播放上报的计时状态（契约 §2） =====
-  /** 本轮已累计的实际播放时长（毫秒） */
+  /** 本轮已累计的实际播放时长（毫秒）；上报后清零以开启下一个周期 */
   private playedMs: number = 0;
   /** 上一次进度位置，用于算增量与识别 seek */
   private lastProgressMs: number = 0;
-  /** 本轮是否已上报，避免同一轮反复上报 */
-  private reportedThisRound: boolean = false;
+  /**
+   * 本轮是否已因「播完」上报过。
+   * 只在「停在结尾」这一种情况下防重（否则每帧都会判定为播完）。
+   * **不是**「本轮已报过」的永久标记 —— 那种标记会让重播不再计数，
+   * 与契约 §2「连续重播每次达标都计数」冲突。
+   */
+  private endCycleReported: boolean = false;
   /** 本轮对应的曲目 id，换歌即开新一轮 */
   private roundTrackId: string = '';
 
@@ -111,36 +116,45 @@ export class GlobalDataManager {
   }
 
   /**
-   * 应用启动时恢复本地会话与服务器配置
+   * 应用启动时恢复本地会话与服务器配置。
+   *
+   * ⚠ 只有**整段跑完**才置 initialized=true：此前先置位再 await，
+   * 中途任何一步抛错（如 Preferences 不可用）都会让本次启动的基础设施永久缺失，
+   * 而且再也不会重试。现在失败时保持未初始化，下次调用可重来。
    */
   async initialize(): Promise<void> {
     // 启动流程中可能被多处调用，这里保证只执行一次
     if (this.initialized) {
       return;
     }
-    this.initialized = true;
-    await HttpUtil.loadServerConfig();
-    // 已下载清单与音频设备监听都属于「与应用同生命周期」的基础设施，
-    // 在这里初始化，保证它们先于任何播放建立
-    await DownloadManager.getInstance().initialize();
-    AudioDeviceWatcher.getInstance().start();
-    NetworkWatcher.getInstance().start();
-    const token: string = await StorageUtil.getString('token', '');
-    if (token) {
-      HttpUtil.setToken(token);
-    }
-    const savedUser = await StorageUtil.getObject<UserInfo>('user_info', null);
-    if (savedUser) {
-      this.userInfo = savedUser;
-      this.isLoggedIn = true;
-    }
-    const history = await StorageUtil.getObject<TrackModel[]>(GlobalDataManager.HISTORY_CACHE_KEY, null);
-    if (history) {
-      this.recentPlayHistory = history;
-    }
-    // 已登录则尝试用云端历史覆盖本地缓存；失败保持本地方案可用
-    if (this.isLoggedIn) {
-      await this.syncHistoryFromCloud();
+    try {
+      await HttpUtil.loadServerConfig();
+      // 已下载清单与音频设备监听都属于「与应用同生命周期」的基础设施，
+      // 在这里初始化，保证它们先于任何播放建立
+      await DownloadManager.getInstance().initialize();
+      AudioDeviceWatcher.getInstance().start();
+      NetworkWatcher.getInstance().start();
+      const token: string = await StorageUtil.getString('token', '');
+      if (token) {
+        HttpUtil.setToken(token);
+      }
+      const savedUser = await StorageUtil.getObject<UserInfo>('user_info', null);
+      if (savedUser) {
+        this.userInfo = savedUser;
+        this.isLoggedIn = true;
+      }
+      const history = await StorageUtil.getObject<TrackModel[]>(GlobalDataManager.HISTORY_CACHE_KEY, null);
+      if (history) {
+        this.recentPlayHistory = history;
+      }
+      // 已登录则尝试用云端历史覆盖本地缓存；失败保持本地方案可用
+      if (this.isLoggedIn) {
+        await this.syncHistoryFromCloud();
+      }
+      this.initialized = true;
+    } catch (error) {
+      // 不置 initialized：允许下一次（如页面再次进入时）重试
+      console.error('初始化失败，将在下次调用时重试: ' + JSON.stringify(error));
     }
   }
 
@@ -276,16 +290,19 @@ export class GlobalDataManager {
   }
 
   /**
-   * 轨道变化：只做本地最近播放（置顶 + 落盘）。
+   * 轨道变化：本地最近播放 + （真换歌时）开启新一轮计时。
    *
-   * **不在这里上报云端**：契约 §2 的口径是「实际播放满 30 秒或播完」，
-   * 而上报由 onPlaybackProgress 按累计时长触发。若这里也上报，
-   * 切歌瞬间就会计数，30 秒阈值形同虚设。
+   * ⚠ **只在曲目真的变了时才重置计时**。
+   * `notifyTrack` 有 3 个触发点：播放开始、收藏态刷新（setLikeStatus）、
+   * 退出登录清态（clearAllLikeStatus）。后两者也会发 onTrackChange，
+   * 若无条件重置，用户在第 25 秒点一下红心就会把计时清零，
+   * 反复点收藏能让这首歌**永远达不到 30 秒阈值**（HANDOFF 7.5 记的就是这个坑）。
    */
   private onTrackChanged(track: TrackModel): void {
     this.applyLocalHistory(track);
-    // 换歌 → 开启新一轮计时（上一轮未达标则作废，符合"实际播放"语义）
-    this.beginPlayRound(track.id);
+    if (track.id !== this.roundTrackId) {
+      this.beginPlayRound(track.id);
+    }
   }
 
   /** 本地缓存：去重 + 置顶 + 限长，并落盘 */
@@ -305,7 +322,7 @@ export class GlobalDataManager {
     this.roundTrackId = trackId;
     this.playedMs = 0;
     this.lastProgressMs = 0;
-    this.reportedThisRound = false;
+    this.endCycleReported = false;
   }
 
   /**
@@ -336,19 +353,33 @@ export class GlobalDataManager {
       this.reportOnce();
       return;
     }
-    // 播完也算一次（契约 §2「取先到者」），处理时长为 0 或异常短的情况
+    // 播完也算一次（契约 §2「取先到者」），处理时长为 0 或异常短的情况。
+    // 用 endCycleReported 防止「停在结尾」时每帧重复上报一次。
     if (duration > 0 && currentTime >= duration - 300) {
-      this.reportOnce();
+      if (!this.endCycleReported) {
+        this.endCycleReported = true;
+        this.reportOnce();
+      }
+    } else if (duration > 0 && currentTime < duration - 1000) {
+      // 离开结尾（seek 回中间 / 重播开头）→ 允许下次到结尾再报
+      this.endCycleReported = false;
     }
   }
 
-  /** 本轮上报一次（幂等：同一轮只报一次） */
+  /**
+   * 上报一次并**开启下一个计时周期**。
+   *
+   * 契约 §2 明确：连续重播同一首，每次达标都计数（旧的「同曲只算一次」已废弃）。
+   * 因此上报后把累计时长清零而不是打一个"本轮已报"的永久标记 ——
+   * 这样单曲循环自动重播、手动重播同一首都能源源不断地计入。
+   */
   private reportOnce(): void {
-    if (this.reportedThisRound || this.roundTrackId.length === 0) {
+    if (this.roundTrackId.length === 0) {
       return;
     }
-    this.reportedThisRound = true;
-    this.reportPlayToCloud(this.roundTrackId);
+    const songId: string = this.roundTrackId;
+    this.playedMs = 0;
+    this.reportPlayToCloud(songId);
   }
 
   /**

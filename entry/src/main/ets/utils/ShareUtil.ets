@@ -40,10 +40,11 @@ export class ShareUtil {
         title: SafeUtil.text(title)
       });
       const controller: systemShare.ShareController = new systemShare.ShareController(data);
+      // 不传 anchor：SDK 里 ShareControllerAnchor | string 的 string 语义是
+      // **组件 ID**（不是 'center' 这类方位关键字），传方位词并不会生效、
+      // 还可能被判参数错误。省略后由系统按默认位置弹出面板。
       const options: systemShare.ShareControllerOptions = {
-        selectionMode: systemShare.SelectionMode.SINGLE,
-        // 用字符串描述锚点位置，避免依赖具体坐标（不同设备密度不同）
-        anchor: 'center'
+        selectionMode: systemShare.SelectionMode.SINGLE
       };
       await controller.show(context as common.UIAbilityContext, options);
       return true;

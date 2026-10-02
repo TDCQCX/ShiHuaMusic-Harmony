@@ -25,7 +25,6 @@
  *   - 设备类型无法判断：只做「拔出即暂停」的保守处理
  */
 import { audio } from '@kit.AudioKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { AudioManager } from './AudioManager';
 import { AppContext } from './AppContext';
 

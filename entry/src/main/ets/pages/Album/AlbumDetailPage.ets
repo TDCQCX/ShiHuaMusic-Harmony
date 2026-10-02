@@ -115,8 +115,21 @@ struct AlbumDetailPage {
     try {
       const status: number = await SongUtil.toggleLike(song);
       if (status >= 0) {
-        album.songs = SongUtil.applyLike(album.songs, song.songId, status);
-        this.album = album;
+        // ⚠ 必须换引用：@State 只在引用变化时触发重渲染。
+        // 若写成 `album.songs = ...; this.album = album`，前后是同一个对象，
+        // ArkUI 判定无变化，收藏图标不会刷新。
+        const next: AlbumDetail = {
+          albumId: album.albumId,
+          title: album.title,
+          artistId: album.artistId,
+          artistName: album.artistName,
+          coverUrl: album.coverUrl,
+          releaseTime: album.releaseTime,
+          introduction: album.introduction,
+          songCount: album.songCount,
+          songs: SongUtil.applyLike(album.songs, song.songId, status)
+        };
+        this.album = next;
         this.audioManager.setLikeStatus(song.songId, status);
       }
     } catch (error) {

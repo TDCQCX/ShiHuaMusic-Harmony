@@ -11,7 +11,6 @@ import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { FormatUtil } from '../../utils/FormatUtil';
 import { NavParams, Playlist, UserProfile } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';

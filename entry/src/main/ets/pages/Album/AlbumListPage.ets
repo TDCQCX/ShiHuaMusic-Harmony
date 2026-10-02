@@ -9,7 +9,7 @@ import { ThemeUtil, Layout, Motion } from '../../utils/ThemeUtil';
 import { SafeUtil } from '../../utils/SafeUtil';
 import { NavUtil } from '../../utils/NavUtil';
 import { ApiService } from '../../api/ApiService';
-import { Album, AlbumQuery, NavParams, PageData, albumItems, pageTotal } from '../../types/common';
+import { Album, AlbumQuery, NavParams, albumItems, pageTotal } from '../../types/common';
 import { NavBar } from '../../components/common/NavBar';
 import { BottomPlayer } from '../../components/BottomPlayer';
 import { LoadingView } from '../../components/common/LoadingView';
@@ -53,6 +53,9 @@ struct AlbumListPage {
     if (reset) {
       this.isLoading = this.albums.length === 0;
       this.currentPage = 1;
+      // 重载期间禁止触底加载：否则列表还能滚动，onReachEnd 会先自增页码发出
+      // 第 2 页请求，早于第 1 页返回，导致搜索结果与下一页数据混排
+      this.loadingMore = true;
     } else {
       this.loadingMore = true;
     }
@@ -74,9 +77,17 @@ struct AlbumListPage {
           items.forEach((item: Album) => merged.push(item));
           this.albums = merged;
         }
+      } else {
+        // 失败时回退页码，避免下一页请求跳过这一页（数据永久丢失）
+        if (!reset) {
+          this.currentPage = Math.max(1, this.currentPage - 1);
+        }
       }
     } catch (error) {
       console.error('加载专辑列表失败: ' + JSON.stringify(error));
+      if (!reset) {
+        this.currentPage = Math.max(1, this.currentPage - 1);
+      }
     } finally {
       this.isLoading = false;
       this.loadingMore = false;

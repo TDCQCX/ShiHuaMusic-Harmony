@@ -178,7 +178,14 @@ export struct SongRow {
     manager.download(this.song.songId, SafeUtil.text(this.song.audioUrl), this.song.songName,
       this.song.artistName, SafeUtil.text(this.song.coverUrl)).then((record) => {
       this.downloaded = record !== null;
-      this.toast(record !== null ? '下载完成，下次播放将使用本地文件' : '下载失败，请稍后重试');
+      if (record !== null) {
+        this.toast('下载完成，下次播放将使用本地文件');
+      } else if (manager.isDownloading(this.song.songId)) {
+        // 正在下载中（重复点击）—— 不要报成"失败"
+        this.toast('正在下载中，请稍候');
+      } else {
+        this.toast('下载失败，请稍后重试');
+      }
     });
   }
 

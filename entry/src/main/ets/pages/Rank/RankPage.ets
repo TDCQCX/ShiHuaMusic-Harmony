@@ -14,7 +14,6 @@ import { ApiService } from '../../api/ApiService';
 import { AudioManager } from '../../utils/AudioManager';
 import { GlobalDataManager } from '../../utils/GlobalDataManager';
 import { TrackMapper } from '../../utils/TrackMapper';
-import { FormatUtil } from '../../utils/FormatUtil';
 import { ApiResult, NavParams, Song, TrackModel } from '../../types/common';
 import { SongRow } from '../../components/SongRow';
 import { NavBar } from '../../components/common/NavBar';

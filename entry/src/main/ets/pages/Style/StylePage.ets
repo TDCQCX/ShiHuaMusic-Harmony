@@ -98,6 +98,8 @@ struct StylePage {
     if (reset) {
       this.isLoadingSongs = true;
       this.currentPage = 1;
+      // 重载期间禁止触底加载，避免旧风格的下一页请求混进新风格列表
+      this.loadingMore = true;
     } else {
       this.loadingMore = true;
     }
@@ -118,9 +120,15 @@ struct StylePage {
           items.forEach((item: Song) => merged.push(item));
           this.songs = merged;
         }
+      } else if (!reset) {
+        // 失败时回退页码，避免下一页请求跳过这一页
+        this.currentPage = Math.max(1, this.currentPage - 1);
       }
     } catch (error) {
       console.error('加载风格歌曲失败: ' + JSON.stringify(error));
+      if (!reset) {
+        this.currentPage = Math.max(1, this.currentPage - 1);
+      }
     } finally {
       this.isLoadingSongs = false;
       this.loadingMore = false;

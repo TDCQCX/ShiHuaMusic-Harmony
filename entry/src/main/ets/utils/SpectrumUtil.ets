@@ -34,6 +34,13 @@ export interface SpectrumData {
 
 /** LRU 上限：每首约 100–160KB，5 首约 0.8MB，够用且不会无限增长 */
 const CACHE_LIMIT: number = 5;
+/**
+ * 「已确认无频谱」的 id 上限。
+ * 不清这个集合的话，长时间随机播放会把每个无频谱的 songId 永久留下（无界增长）；
+ * 而且一旦某首首次解码失败，后端后来补了频谱也不会再拉。
+ * 超过上限就整体清空 —— 代价只是个别歌多请求一次，换来内存可控。
+ */
+const MISSING_LIMIT: number = 200;
 
 export class SpectrumUtil {
   /** 缓存：songId -> 数据；Map 的插入顺序即 LRU 顺序（最近使用的在末尾） */
@@ -60,12 +67,12 @@ export class SpectrumUtil {
       const result = await ApiService.getSpectrum(songId);
       if (result.code !== 0 || result.data === undefined || result.data === null) {
         // code:1 + SPECTRUM_NOT_FOUND：记下来，不再重复请求
-        SpectrumUtil.missing.add(songId);
+        SpectrumUtil.markMissing(songId);
         return null;
       }
       const parsed: SpectrumData | null = SpectrumUtil.decode(result.data);
       if (parsed === null) {
-        SpectrumUtil.missing.add(songId);
+        SpectrumUtil.markMissing(songId);
         return null;
       }
       SpectrumUtil.put(songId, parsed);
@@ -100,6 +107,15 @@ export class SpectrumUtil {
   static clear(): void {
     SpectrumUtil.cache.clear();
     SpectrumUtil.missing.clear();
+  }
+
+  /** 记录「这首歌没有频谱」，并保证集合有上限 */
+  private static markMissing(songId: number): void {
+    if (SpectrumUtil.missing.size >= MISSING_LIMIT) {
+      // 整体清空而不是逐条淘汰：这些 id 的代价只是"多请求一次"，不值得做 LRU
+      SpectrumUtil.missing.clear();
+    }
+    SpectrumUtil.missing.add(songId);
   }
 
   private static put(songId: number, data: SpectrumData): void {

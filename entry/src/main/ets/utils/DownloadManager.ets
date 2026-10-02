@@ -179,6 +179,7 @@ export class DownloadManager {
 
     this.downloadingIds.add(songId);
     const filePath: string = this.songsDir() + '/song_' + songId.toString() + '.mp3';
+    let task: request.DownloadTask | null = null;
     try {
       // 已存在同名残留文件时先删掉，否则 downloadFile 会失败
       if (this.fileExists(filePath)) {
@@ -191,16 +192,17 @@ export class DownloadManager {
         enableRoaming: true,
         background: false
       };
-      const task: request.DownloadTask = await request.downloadFile(context, config);
-      if (onProgress !== undefined) {
-        task.on('progress', (received: number, total: number) => {
-          onProgress(received, total);
-        });
+      task = await request.downloadFile(context, config);
+
+      // ⚠ 监听必须**先挂上再等结果**，并带一个「任务其实已经结束」的兜底查询。
+      // 原因：downloadFile 返回时任务已在跑，小文件（局域网/缓存命中）可能在
+      // 我们挂监听之前就 complete/fail 了 —— 那样 'complete' 永远不触发，
+      // 这个 Promise 永不 settle，finally 不执行，downloadingIds 里会永久残留，
+      // 该曲此后既无法下载也无法重新触发。
+      const finished: boolean = await DownloadManager.waitForFinish(task, onProgress);
+      if (!finished) {
+        throw new Error('下载未完成');
       }
-      await new Promise<void>((resolve: () => void, reject: (e: Error) => void) => {
-        task.on('complete', () => resolve());
-        task.on('fail', (err: number) => reject(new Error('下载失败，错误码 ' + err.toString())));
-      });
       // 从 DownloadTask 取最终字节数（progress 回调可能来不及给终值）
       let size: number = 0;
       try {
@@ -224,6 +226,8 @@ export class DownloadManager {
       };
       this.songs.unshift(record);
       await this.persist();
+      // 成功后也清掉任务记录（文件已落到沙箱，任务表不需要留痕）
+      DownloadManager.disposeTask(task);
       return record;
     } catch (error) {
       console.error('下载歌曲失败: ' + JSON.stringify(error));
@@ -235,10 +239,73 @@ export class DownloadManager {
       } catch (cleanupError) {
         console.warn('清理未完成的下载文件失败: ' + JSON.stringify(cleanupError));
       }
+      // 顺手把系统下载任务从任务表里删掉，避免任务记录与监听缓慢累积
+      DownloadManager.disposeTask(task);
       return null;
     } finally {
       this.downloadingIds.delete(songId);
     }
+  }
+
+  /**
+   * 清理系统下载任务记录。
+   * `delete()` 是 remove() 的替代（后者 API 9 起废弃），异步执行且失败无碍。
+   */
+  private static disposeTask(task: request.DownloadTask | null): void {
+    if (task === null) {
+      return;
+    }
+    try {
+      task.delete().then(() => {
+        // 删除成功，无需处理
+      }).catch((error: Error) => {
+        console.warn('删除下载任务记录失败: ' + JSON.stringify(error));
+      });
+    } catch (error) {
+      console.warn('删除下载任务记录失败: ' + JSON.stringify(error));
+    }
+  }
+
+  /**
+   * 等待下载结束，返回是否成功完成。
+   *
+   * 关键点：先查任务当前状态（避免「监听挂晚了、事件已经过去」导致永不 settle），
+   * 再挂监听等后续事件。事件与状态查询双保险。
+   */
+  private static waitForFinish(task: request.DownloadTask,
+                               onProgress?: DownloadProgressListener): Promise<boolean> {
+    return new Promise<boolean>((resolve: (ok: boolean) => void) => {
+      let settled: boolean = false;
+      const settle = (ok: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(ok);
+      };
+
+      if (onProgress !== undefined) {
+        task.on('progress', (received: number, total: number) => {
+          onProgress(received, total);
+        });
+      }
+      task.on('complete', () => settle(true));
+      task.on('fail', () => settle(false));
+
+      // 兜底：事件订阅前任务可能已结束，主动查一次状态。
+      // 用 SDK 常量而不是魔数 —— 实测 @ohos.request 的取值是
+      // SESSION_SUCCESSFUL=0 / RUNNING=1 / PENDING=2 / PAUSED=3 / FAILED=4，
+      // 写 1 会被当成"成功"（其实那是 RUNNING）。
+      task.getTaskInfo().then((info: request.DownloadInfo) => {
+        if (info.status === request.SESSION_SUCCESSFUL) {
+          settle(true);
+        } else if (info.status === request.SESSION_FAILED) {
+          settle(false);
+        }
+      }).catch((error: Error) => {
+        console.warn('查询下载任务状态失败: ' + JSON.stringify(error));
+      });
+    });
   }
 
   /** 删除单条下载（同时删文件） */

@@ -425,6 +425,126 @@ def run_checks(base):
           not missing_types,
           '; '.join(missing_types) or f'{len(required_types)} 个新类型都在')
 
+    # ---- L 新增功能的「响应式与健壮性」约定（2026-10-02 审计后固化） ----
+    #
+    # 这些坑的共同点：**编译能过、构建 0 告警，但运行时界面不更新/悄无声息地失效**。
+    # 只靠构建与人工 review 拦不住，所以写成检查项。
+
+    # L1 @State 赋值必须换引用：`x = obj; obj.field = v; this.x = obj;` 这种写法
+    # 前后引用相同，ArkUI 判定无变化 → 界面不刷新。
+    state_self_assign = []
+    for f in files:
+        for i, line in enumerate(src[f].splitlines(), 1):
+            # 形如 `this.album = album;` 且上一行刚改过 album 的字段（同引用回写）
+            m = re.search(r'this\.(\w+)\s*=\s*(\w+);\s*$', line)
+            if m is None:
+                continue
+            var = m.group(2)
+            window = '\n'.join(src[f].splitlines()[max(0, i - 6):i - 1])
+            if re.search(re.escape(var) + r'\.\w+\s*=', window) and re.search(r'@State\s+' + m.group(1) + r'\b', src[f]):
+                state_self_assign.append(f'{f}:{i}')
+    check('L1 @State 未被"同引用回写"（会导致界面不刷新）',
+          not state_self_assign,
+          '; '.join(state_self_assign) or '未发现 this.x = x 式的同引用赋值')
+
+    # L2 ArkTS 不支持非空断言 `!`（arkts-no-non-null-assertion）
+    non_null = []
+    for f in files:
+        in_block = False
+        for i, line in enumerate(src[f].splitlines(), 1):
+            stripped = line.strip()
+            # 跟踪块注释，避免把文档里举例的 `this.x!.y` 当成代码
+            if in_block:
+                if '*/' in stripped:
+                    in_block = False
+                continue
+            if stripped.startswith('/*'):
+                if '*/' not in stripped:
+                    in_block = True
+                continue
+            code = line.split('//')[0]
+            if re.search(r'\bthis\.\w+!\s*\.', code) or re.search(r'\w+!\s*\.\w+\(', code):
+                non_null.append(f'{f}:{i}')
+    check('L2 无非空断言 `!`（ArkTS 不支持）',
+          not non_null,
+          '; '.join(non_null) or '未使用非空断言')
+
+    # L3 评论组件的展开/加载状态必须靠版本号驱动重绘。
+    # ForEach 的 key 是 commentId，只改 expandedIds/repliesMap 而不动 key 不会重建子组件，
+    # 必须有一个显式读取的 @State 计数器。
+    tick_driven = ('uiTick' in cs and re.search(r'Text\(this\.uiTick\.toString\(\)\)', cs) is not None)
+    check('L3 评论区展开状态由版本号驱动重绘（ForEach key 不变问题）',
+          tick_driven,
+          'uiTick 计数器已在 build 中显式读取' if tick_driven else '缺少版本号驱动，展开/点赞可能不刷新')
+
+    # L4 上报后的计时必须清零以开启下一周期（否则重播同一首不再计数，违背契约 §2）
+    # 注意：函数体里有嵌套的 `}`，不能用 [^}] 限定，改用非贪婪的任意字符
+    report_resets = re.search(
+        r'private reportOnce\(\)[\s\S]{0,400}?this\.playedMs\s*=\s*0', gdm) is not None
+    no_permanent_flag = 'reportedThisRound' not in gdm
+    check('L4 上报后重置计时以支持重播计数（契约 §2）',
+          report_resets and no_permanent_flag,
+          f'playedMs 清零={report_resets} / 无"本轮已报"永久标记={no_permanent_flag}')
+
+    # L5 只有真换歌才重置计时：notifyTrack 有 3 个触发点，无条件重置会让收藏操作清零计时
+    guarded_reset = re.search(r'onTrackChanged\(track: TrackModel\)[^}]{0,200}if \(track\.id !== this\.roundTrackId\)', gdm, re.S) is not None
+    check('L5 计时只在真换歌时重置（收藏不打断计时）',
+          guarded_reset,
+          'onTrackChanged 内有 roundTrackId 比对' if guarded_reset else '缺少比对，收藏操作会清零计时')
+
+    # L6 频谱「无数据」集合必须有上限（否则长时间浏览会无界增长）
+    sp = src.get('entry/src/main/ets/utils/SpectrumUtil.ets', '')
+    bounded = 'MISSING_LIMIT' in sp and re.search(r'missing\.size >= MISSING_LIMIT', sp) is not None
+    check('L6 频谱 missing 集合有上限（防无界增长）',
+          bounded,
+          'MISSING_LIMIT 已在 markMissing 中生效' if bounded else 'missing 集合无上限')
+
+    # L7 下载等待必须有「任务已结束」的兜底查询，否则监听挂晚了 promise 永不 settle
+    dm = src.get('entry/src/main/ets/utils/DownloadManager.ets', '')
+    has_state_probe = (re.search(r'if \(info\.status === request\.SESSION_SUCCESSFUL\)', dm) is not None
+                       and re.search(r'if \(info\.status === request\.SESSION_FAILED\)', dm) is not None
+                       and re.search(r'task\.getTaskInfo\(\)\.then', dm) is not None)
+    check('L7 下载等待有任务状态兜底（防 promise 永不返回）',
+          has_state_probe,
+          'getTaskInfo().then + SESSION_SUCCESSFUL/FAILED 兜底' if has_state_probe else '缺少状态兜底')
+
+    # L8 分页失败要回退页码，否则下一页请求会跳过失败页（数据永久丢失）。
+    # 要求 **catch 分支里** 有回退（业务 code!==0 的分支另有回退），
+    # 否则网络异常时页码仍会前进。
+    page_pages = [f for f in files if f.endswith(('AlbumListPage.ets', 'StylePage.ets'))]
+    no_rollback = []
+    for f in page_pages:
+        text = src[f]
+        has_catch_rollback = re.search(
+            r'catch \(error\)[\s\S]{0,500}?this\.currentPage\s*=\s*Math\.max\(1,\s*this\.currentPage - 1\)',
+            text) is not None
+        if not has_catch_rollback:
+            no_rollback.append(f)
+    check('L8 新增分页页在请求异常时回退页码',
+          not no_rollback,
+          '; '.join(no_rollback) or '分页页的 catch 分支均回退了页码')
+
+    # L9 不得有未使用的导入（编译期能过，但属明显疏漏）
+    # 判定方式：把 import 行整行去掉后再数该符号出现次数 ——
+    # 不能直接在全文数，因为 `import { FormatUtil } from '../../utils/FormatUtil'`
+    # 会在符号名与路径里各出现一次，看起来像"用了两遍"。
+    unused_imports = []
+    for f in files:
+        text = src[f]
+        lines = text.splitlines()
+        body_lines = [ln for ln in lines if not ln.strip().startswith('import ')]
+        body = '\n'.join(body_lines)
+        for m in re.finditer(r'^import \{ ([^}]+) \} from', text, re.M):
+            for raw in m.group(1).split(','):
+                sym = raw.strip()
+                if not sym or sym == 'type':
+                    continue
+                name = sym.split(' as ')[-1].strip()
+                if re.search(r'\b' + re.escape(name) + r'\b', body) is None:
+                    unused_imports.append(f'{f}:{name}')
+    check('L9 无未使用的导入', not unused_imports,
+          '; '.join(unused_imports) or f'{len(files)} 个文件的导入均被使用')
+
     # ---- P 仓库卫生 ----
     try:
         tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True,
