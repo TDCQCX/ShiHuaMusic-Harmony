@@ -46,20 +46,42 @@ export default class EntryAbility extends UIAbility {
   }
 
   /**
-   * 先完成本地配置/会话恢复，再加载首页，避免首次进入数据为空
+   * 加载首屏。
+   *
+   * ⚠ **窗口获取与应用初始化必须分开**（2026-10-05 白屏事故的教训）：
+   * `windowStage.getMainWindowSync()` 在窗口尚未就绪时会抛 `{code:1300002}`。
+   * 此前两者写在同一个 try 里，异常一抛就连带**跳过了
+   * AppContext.setUIContext / ThemeUtil.init / GlobalDataManager.initialize /
+   * AudioManager.restore** —— 首屏虽然加载成功，但 UIContext 始终是 null，
+   * 启动页跳转时 `NavUtil` 拿不到 router，页面淡出后白屏。
+   *
+   * 现在：
+   * - 窗口获取单独 try，失败只记日志、不影响后续初始化；
+   * - 应用初始化单独 try，任何一步失败都不阻断首屏加载；
+   * - 拿不到 UIContext 也没关系，首屏页面会用 `this.getUIContext()` 自行补注入。
    */
   private async initApp(windowStage: window.WindowStage): Promise<void> {
+    // ① 首选：从 windowStage 取窗口与 UIContext（失败不阻断）
     try {
       const mainWindow = windowStage.getMainWindowSync();
       AppContext.setUIContext(mainWindow.getUIContext());
-      // 主题偏好需要在首屏渲染前就绪，否则会先闪烁一次默认配色
+    } catch (error) {
+      // 常见于启动早期窗口未就绪（1300002）；首屏页面会自行补注入，这里只记日志
+      hilog.warn(DOMAIN, TAG, 'getMainWindowSync failed, UIContext will be set by first page: %{public}s',
+        JSON.stringify(error));
+    }
+
+    // ② 主题与会话恢复：失败只记日志，绝不阻断加载首屏
+    try {
       ThemeUtil.setSystemDark(this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
       await ThemeUtil.init();
       await GlobalDataManager.getInstance().initialize();
       await AudioManager.getInstance().restore();
     } catch (error) {
-      hilog.error(DOMAIN, TAG, 'App init failed: %{public}s', JSON.stringify(error));
+      hilog.error(DOMAIN, TAG, 'App init failed (UI will still load): %{public}s', JSON.stringify(error));
     }
+
+    // ③ 无论上面结果如何都要加载首屏
     windowStage.loadContent('pages/Splash/SplashPage', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'Failed to load content: %{public}s', JSON.stringify(err));

@@ -191,7 +191,7 @@ python C:\Users\TDCQCX\.codex\bin\bg.py read shihua-checks --tail 80      # 稍�
 | 关 | 工具 | 作用 | 判定 |
 | --- | --- | --- | --- |
 | 1/4 | `tools/selftest.py` | **校验器自测**：在临时副本里故意破坏 14 条约束，证明校验器真会失败（而不是永远 PASS）；同时校验审计器风险规则正例全抓/负例全放过、源码指纹算法可重复、新鲜度判断该报警时报警 | 必须 `0` |
-| 2/4 | `tools/verify.py --json` | **静态基准校验 48 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位） + **L1~L17 响应式与健壮性**（@State 同引用回写、非空断言、评论区版本号驱动、一次播放只报一次、重播识别、频谱缓存上限与释放、下载等待兜底、分页回退、未用导入、父刷新失效缓存、红心走本地集合、收藏集合统一维护、页面必须有入口、封装端点必须接线、收藏版本号广播、首页失败不清空集合、删除历史不重置本轮） + **M1~M5 频谱流畅度**（帧间插值存在且在用、用本地时钟取帧、displaySync 优先+兜底、动画时长对齐 frameMs、模拟相位按时间算）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
+| 2/4 | `tools/verify.py --json` | **静态基准校验 52 项**：路由与 `@Entry` 一一对应、Tab 子页无 `pageTransition`、零运行期依赖、SDK 版本、裸 token、query 白名单、`notifyTrack` 触发点数、`.items` 归一化、秒→毫秒换算唯一性、硬编码色值、`.animation`/`.clickEffect` 冲突、接口路径在契约登记内、页面不写 URL、仓库卫生 + **K1~K8 契约口径**（30 秒阈值、上报挂进度不挂轨道、双通道、频谱兜底、canEdit、评论两层、查看回复入口、新 VO 落位） + **L1~L17 响应式与健壮性**（@State 同引用回写、非空断言、评论区版本号驱动、一次播放只报一次、重播识别、频谱缓存上限与释放、下载等待兜底、分页回退、未用导入、父刷新失效缓存、红心走本地集合、收藏集合统一维护、页面必须有入口、封装端点必须接线、收藏版本号广播、首页失败不清空集合、删除历史不重置本轮） + **M1~M5 频谱流畅度**（帧间插值存在且在用、用本地时钟取帧、displaySync 优先+兜底、动画时长对齐 frameMs、模拟相位按时间算） + **N1~N4 启动链路鲁棒性**（取窗口与初始化分开 try、AppContext 不谎报 null、首屏补注入 UIContext、启动页跳转失败可见）。结果连同**源码指纹**写入 `tools/.last-verify.json` | 必须 `0`；有 FAIL 即表示破坏了既有约束 |
 | 3/4 | hvigorw `assembleHap` | 编译构建 | 必须 `BUILD SUCCESSFUL` + `HVIGOR_EXIT=0` |
 | 4/4 | `tools/audit.py --out` | **改动审计**：比对源码指纹 → 改动清单 → 标注受保护文件（第 2 节那些）→ 按第 7 节踩坑清单做行级风险扫描 → 文档同步提示 → 报告落盘 `tools/audit-logs/` | `AUDIT=1` 表示命中受保护文件或风险模式，**需逐条人工确认，不一定是错误** |
 
@@ -994,8 +994,8 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 - 接口路径与请求方法与后端 Controller 一致（68 个路径全在契约登记内）。
 - `notifyTrack` 的 3 个触发点位置。
 - 归约后的代码统计（文件数、动效计数、持久化键清单等）。
-- **`tools/verify.py` 的 48 项检查对当前工作区全部通过**，
-  且 `tools/selftest.py` 用 39 个「故意破坏」用例证明这些检查在被破坏时确实会失败（见 3.5）。
+- **`tools/verify.py` 的 52 项检查对当前工作区全部通过**，
+  且 `tools/selftest.py` 用 43 个「故意破坏」用例证明这些检查在被破坏时确实会失败（见 3.5）。
 
 **本轮新增的、仍需真机确认的**（静态核对 API 签名不足以证明行为正确）：
 
@@ -1150,6 +1150,59 @@ play_circle_fill  repeat  repeat_1  shuffle  text_alignleft
 
 **已固化为检查项 M1~M5**（改这块前先读它们，别再退回 4Hz 取帧 /
 整数帧取帧 / 90ms 动画 / 计数值相位这四种写法）。
+
+### 11.8 启动白屏事故（2026-10-05，真机复现）
+
+**现象**：真机启动 → 开屏动画正常播完 → **白屏**。日志：
+
+```
+I  Configuration updated, darkMode: false
+I  Ability onCreate
+E  App init failed: {"code":1300002}
+I  Ability onForeground
+I  Succeeded in loading content.          ← 首屏加载成功
+E  导航替换失败: pages/MainTabs/MainTabs {}
+```
+
+**根因链（逐环可回溯到代码）**：
+
+| 环节 | 发生了什么 |
+| --- | --- |
+| 1 | `EntryAbility.initApp()` 里 `windowStage.getMainWindowSync()` 抛 `{code:1300002}`（窗口状态异常，启动早期窗口尚未就绪时会出现） |
+| 2 | 这行**和 `AppContext.setUIContext` + `ThemeUtil.init` + `GlobalDataManager.initialize` + `AudioManager.restore` 写在同一个 try 里** → 异常一抛，后面全部跳过 |
+| 3 | `catch` 只记一行 `App init failed` 就继续 `loadContent`，于是首屏照样加载成功（日志 `Succeeded`），**看起来什么都没坏** |
+| 4 | `AppContext.getUIContext()` 用 `as UIContext` 把 null **谎报**成对象；`NavUtil.getRouter()` 因此拿到 null |
+| 5 | 启动页 1800ms 后调 `NavUtil.replace('pages/MainTabs/MainTabs')` → `null.getRouter()` 抛错 → 被 `NavUtil` 的 catch 吞掉，只打一行 `导航替换失败` |
+| 6 | 此时启动页的淡出动画已经跑完（`pageOpacity = 0`），页面停在**全透明**状态 → **白屏** |
+
+**关键教训**：`catch` 把"初始化失败"降级成一行日志，让一个**致命故障看起来像正常启动**；
+再加上 `as` 断言掩盖 null、导航失败静默，三处"不报错"叠加成了白屏。
+
+**改法（四层，缺任一层仍可能白屏）**：
+
+1. **入口分两段 try**：取窗口单独 try（失败只 `hilog.warn`），应用初始化另起一段 try
+   —— 窗口异常再也不会带走 `setUIContext` 与初始化。第三段 `loadContent` 无条件执行。
+2. **`AppContext.getUIContext()` 不再谎报**：未就绪时抛
+   `'UIContext 尚未就绪（启动早期不可用，首屏加载后会自动补上）'`，
+   让调用方拿到能定位的错误，而不是 `Cannot read property 'getRouter' of null`。
+3. **首屏补注入**：`SplashPage` / `MainTabs` 在 `aboutToAppear` 里调
+   `NavUtil.setPageUIContext(this.getUIContext())`（幂等）。
+   这是 EntryAbility 注入失败时**唯一的兜底** —— 首屏一定能拿到自己的 UIContext。
+4. **失败可见**：`NavUtil.replace()` 返回 `boolean`；启动页 `gotoMain()` 在失败时
+   恢复不透明度并显示「进入主界面失败，请重启应用」。**绝不再留白屏**。
+
+> 曾考虑用全局 `@ohos.router` 兜底（它不依赖 UIContext），但它已标记 deprecated，
+> 编译会新增 4 处告警；本仓库维持「0 ArkTS 告警」，因此改用上面第 2~4 层的做法。
+
+**已固化为检查项 N1~N4**：
+N1 取窗口的 try 块里不得出现初始化调用、且至少有两段 try；
+N2 `AppContext` 无 `as UIContext` 且有明确错误文案；
+N3 `Splash` 与 `MainTabs` 都有补注入；
+N4 启动页跳转失败有处理且 `replace()` 返回布尔。
+
+**验证**：修复后四关 `SELFTEST=0 VERIFY=0 BUILD=0 AUDIT=0`。
+真机复现验证：启动 → 开屏 → 进入主界面（不再白屏）；若入口注入仍失败，
+首屏补注入会兜住，且万一导航失败会显示提示而不是空白。
 
 **已知但有意不改的 3 处**（不是遗漏）：
 

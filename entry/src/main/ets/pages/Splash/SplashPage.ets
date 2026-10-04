@@ -3,6 +3,12 @@
  *
  * 视觉：青色系品牌渐变（非紫色）+ 白色圆角图标 + 应用名 + 动态频谱。
  * 节奏：图标放大淡入 -> 标题上移淡入 -> 副标题淡入 -> 整体淡出进入主界面。
+ *
+ * ⚠ **本页要负责把 UIContext 补注入全局**（2026-10-05 白屏事故的修复）：
+ * EntryAbility 里 `windowStage.getMainWindowSync()` 在窗口未就绪时会抛 1300002，
+ * 那样 `AppContext` 里就没有 UIContext，跳转主界面会失败并停在已淡出的本页（白屏）。
+ * 这里是首个渲染出来的页面，`this.getUIContext()` 一定能拿到，因此原地补注入一次。
+ * 同时：跳转失败时**恢复不透明并提示**，绝不留白屏。
  */
 import { ThemeUtil, Motion } from '../../utils/ThemeUtil';
 import { NavUtil } from '../../utils/NavUtil';
@@ -23,12 +29,17 @@ struct SplashPage {
   @State subtitleOpacity: number = 0;
   @State pageOpacity: number = 1;
   @State eqTick: number = 0;
+  /** 跳转失败时的提示（失败不留白屏） */
+  @State navError: string = '';
 
   private navTimer: number = -1;
   private eqTimer: number = -1;
 
   aboutToAppear(): void {
-    // 与应用初始化并行，缩短白屏时间
+    // ① 补注入 UIContext：EntryAbility 拿不到时这里是唯一的兜底，
+    //    必须在任何 NavUtil 调用之前执行（幂等，重复注入无副作用）
+    NavUtil.setPageUIContext(this.getUIContext());
+    // ② 与应用初始化并行，缩短白屏时间（initialize 自身幂等）
     GlobalDataManager.getInstance().initialize();
 
     setTimeout(() => {
@@ -60,9 +71,25 @@ struct SplashPage {
         this.pageOpacity = 0;
       });
       setTimeout(() => {
-        NavUtil.replace('pages/MainTabs/MainTabs');
+        this.gotoMain();
       }, Motion.NORMAL);
     }, 1800);
+  }
+
+  /**
+   * 跳转主界面。
+   * 成功则页面被替换（本页销毁）；**失败则恢复不透明并提示** ——
+   * 此前失败会静默停在已淡出的页面上，表现为白屏。
+   */
+  private gotoMain(): void {
+    const ok: boolean = NavUtil.replace('pages/MainTabs/MainTabs');
+    if (ok) {
+      return;
+    }
+    this.navError = '进入主界面失败，请重启应用';
+    this.getUIContext().animateTo({ duration: Motion.FAST, curve: Curve.EaseOut }, () => {
+      this.pageOpacity = 1;
+    });
   }
 
   aboutToDisappear(): void {
@@ -153,6 +180,17 @@ struct SplashPage {
       .width('100%')
       .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
+
+      // 跳转失败时的提示：绝不留下白屏
+      if (this.navError.length > 0) {
+        Text(this.navError)
+          .fontSize(13)
+          .fontColor('rgba(255, 255, 255, 0.9)')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor('rgba(0, 0, 0, 0.28)')
+          .borderRadius(16)
+          .margin({ bottom: 16 })
+      }
 
       Text('HarmonyOS 原生版')
         .fontSize(11)

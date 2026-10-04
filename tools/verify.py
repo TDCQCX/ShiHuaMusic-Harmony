@@ -739,7 +739,82 @@ def run_checks(base):
           sim_time_phase,
           'barHeight 用 Date.now() 算相位' if sim_time_phase else '仍按 spectrumTick 计数值算相位')
 
-    # ---- P 仓库卫生 ----
+    nav_src = src.get('entry/src/main/ets/utils/NavUtil.ets', '')
+
+    # ---- N 启动链路鲁棒性（2026-10-05 白屏事故后固化） ----
+    #
+    # 事故链条：getMainWindowSync() 在窗口未就绪时抛 1300002 →
+    # 与初始化同 try → 跳过 setUIContext → 启动页跳转时 UIContext 为 null
+    # （旧代码 `as UIContext` 把 null 谎报成对象）→ 抛错被 catch 吞 →
+    # 停在已淡出的启动页 = 白屏。
+    # 四条检查分别守住链条上的四个环节。
+    entry_src = src.get('entry/src/main/ets/entryability/EntryAbility.ets', '')
+
+    # N1 窗口获取不得与「应用初始化」共用同一个 try。
+    # 判据：包含 getMainWindowSync 的那个 try 块里**不能出现** initialize / ThemeUtil.init ——
+    # 事故就是这样发生的：窗口异常把后面的初始化一起带走了。
+    window_block_clean = True
+    for m in re.finditer(r'try\s*\{', entry_src):
+        start = m.end() - 1
+        depth = 0
+        end = None
+        for i in range(start, min(len(entry_src), start + 4000)):
+            ch = entry_src[i]
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is None:
+            continue
+        block = entry_src[start:end]
+        if 'getMainWindowSync()' not in block:
+            continue
+        # 这是"取窗口"那段 try：里面不能有初始化调用
+        if re.search(r'ThemeUtil\.init\(\)|initialize\(\)|AudioManager\.getInstance\(\)\.restore\(\)', block):
+            window_block_clean = False
+        break
+    init_separate = len(re.findall(r'\n\s+try \{', entry_src)) >= 2
+    check('N1 入口把「取窗口」与「应用初始化」分成独立 try',
+          window_block_clean and init_separate,
+          f'取窗口的 try 内无初始化={window_block_clean} / 至少两段 try={init_separate}')
+
+    # N2 AppContext 不得用 `as UIContext` 掩盖 null（要抛出点名错误）
+    app_ctx = src.get('entry/src/main/ets/utils/AppContext.ets', '')
+    # 先剔掉注释行：文件头注释里正是在解释"不要用 as UIContext"，别把它当成代码
+    app_ctx_code = '\n'.join(ln for ln in app_ctx.splitlines()
+                             if not ln.strip().startswith('//')
+                             and not ln.strip().startswith('*')
+                             and not ln.strip().startswith('/*'))
+    no_null_cast = re.search(r'as UIContext', app_ctx_code) is None
+    throws_named = re.search(r'UIContext 尚未就绪', app_ctx_code) is not None
+    check('N2 AppContext 不谎报 null（未就绪时抛明确错误）',
+          no_null_cast and throws_named,
+          f'无 as 断言={no_null_cast} / 有明确错误文案={throws_named}')
+
+    # N3 首屏页面必须补注入 UIContext（EntryAbility 失败时的唯一兜底）
+    splash = src.get('entry/src/main/ets/pages/Splash/SplashPage.ets', '')
+    main_tabs = src.get('entry/src/main/ets/pages/MainTabs/MainTabs.ets', '')
+    splash_inject = re.search(r'NavUtil\.setPageUIContext\(this\.getUIContext\(\)\)', splash) is not None
+    tabs_inject = re.search(r'NavUtil\.setPageUIContext\(this\.getUIContext\(\)\)', main_tabs) is not None
+    check('N3 首屏页面补注入 UIContext（Splash + MainTabs）',
+          splash_inject and tabs_inject,
+          f'Splash 注入={splash_inject} / MainTabs 注入={tabs_inject}')
+
+    # N4 启动页跳转失败必须可见（恢复不透明 + 提示），不能留白屏
+    skips_silently = re.search(
+        r'private gotoMain\(\)[\s\S]{0,600}?NavUtil\.replace\(', splash) is None
+    handles_failure = re.search(
+        r'private gotoMain\(\)[\s\S]{0,700}?navError', splash) is not None
+    replace_returns_bool = re.search(r'static replace\(url: string\): boolean', nav_src) is not None
+    check('N4 启动页跳转失败可见（不留白屏）',
+          handles_failure and replace_returns_bool and not skips_silently,
+          f'失败处理={handles_failure} / replace 返回布尔={replace_returns_bool}'
+          f' / 仍是裸调用={skips_silently}')
+
+        # ---- P 仓库卫生 ----
     try:
         tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True,
                                  encoding='utf-8', errors='replace').stdout

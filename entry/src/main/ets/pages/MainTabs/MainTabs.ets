@@ -48,6 +48,9 @@ struct MainTabs {
   };
 
   aboutToAppear(): void {
+    // 补注入 UIContext（幂等）：这是应用里最"常驻"的页面，
+    // 万一 EntryAbility 的窗口获取失败、而首屏又直接落在这里，仍能保证路由可用
+    NavUtil.setPageUIContext(this.getUIContext());
     TabManager.onTabChange(this.tabListener);
   }
 
