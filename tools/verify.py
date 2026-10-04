@@ -687,6 +687,58 @@ def run_checks(base):
           not reset_on_remove,
           '未重置本轮' if not reset_on_remove else '仍在 removeRecentPlay 里 beginPlayRound，会造成二次计数')
 
+    # ---- M 频谱流畅度（2026-10-03 优化后固化） ----
+    #
+    # 这三条守住"频谱跟得上音频"的三个必要机制，缺任一条都会退化成阶跃跳变：
+    #   ① 本地时钟：timeUpdate 约 4Hz，不能用它当渲染位置
+    #   ② 帧间插值：数据 20Hz、渲染 60fps，不插值就是"三帧不动一帧跳"
+    #   ③ 节拍与动画时长：真实/模拟共用节拍，动画时长对齐 frameMs
+    sp2 = src.get('entry/src/main/ets/utils/SpectrumUtil.ets', '')
+
+    # M1 插值取帧存在且被播放页使用
+    has_interp = re.search(r'static bandsAtInterpolated\(', sp2) is not None
+    uses_interp = re.search(r'SpectrumUtil\.bandsAtInterpolated\(', pdp) is not None
+    check('M1 频谱帧间插值存在且被使用（20Hz 数据 / 60fps 渲染）',
+          has_interp and uses_interp,
+          f'有 bandsAtInterpolated={has_interp} / 播放页在用={uses_interp}')
+
+    # M2 播放页有本地时钟，且 barHeightOf 用 nowMs() 而不是 this.progress
+    has_clock = (re.search(r'private\s+nowMs\(\)\s*:\s*number', pdp) is not None
+                 and re.search(r'private\s+syncClock\(', pdp) is not None)
+    bar_uses_clock = re.search(
+        r'private barHeightOf\([^)]*\)[\s\S]{0,600}?this\.nowMs\(\)', pdp) is not None
+    bar_uses_progress = re.search(
+        r'private barHeightOf\([^)]*\)[\s\S]{0,600}?bandsAt(?:Interpolated)?\(data, this\.progress',
+        pdp) is not None
+    check('M2 频谱用本地时钟取帧（不直接用 4Hz 的 progress）',
+          has_clock and bar_uses_clock and not bar_uses_progress,
+          f'有 nowMs/syncClock={has_clock} / barHeightOf 用 nowMs={bar_uses_clock}'
+          f' / 仍用 progress={bar_uses_progress}')
+
+    # M3 帧调度优先 displaySync，且真实/模拟共用一个节拍
+    uses_displaysync = re.search(r"displaySync\.create\(\)", pdp) is not None
+    has_fallback = re.search(r'SPECTRUM_FRAME_MS', pdp) is not None
+    check('M3 帧调度 displaySync 优先 + 定时器兜底',
+          uses_displaysync and has_fallback,
+          f'displaySync={uses_displaysync} / 兜底常量={has_fallback}')
+
+    # M4 频谱柱子的动画时长对齐 frameMs（50），不是旧的 Motion.PULSE(90)
+    bar_anim_ok = re.search(
+        r'SPECTRUM_BAR_ANIM_MS\s*:\s*number\s*=\s*50', pdp) is not None
+    pulse_on_bar = re.search(
+        r'\.height\(this\.barHeightOf\([^)]*\)\)[\s\S]{0,400}?\.animation\(\{\s*duration:\s*Motion\.PULSE',
+        pdp) is not None
+    check('M4 频谱柱子动画时长对齐 frameMs=50（不用 Motion.PULSE=90）',
+          bar_anim_ok and not pulse_on_bar,
+          f'常量=50: {bar_anim_ok} / 仍挂 Motion.PULSE: {pulse_on_bar}')
+
+    # M5 模拟动画相位按真实时间算（否则节拍提高后动画会快 5 倍多）
+    sim_time_phase = re.search(
+        r'private barHeight\([^)]*\)[\s\S]{0,400}?Date\.now\(\)', pdp) is not None
+    check('M5 模拟动画相位按时间而非计数值（节拍变化不影响速度）',
+          sim_time_phase,
+          'barHeight 用 Date.now() 算相位' if sim_time_phase else '仍按 spectrumTick 计数值算相位')
+
     # ---- P 仓库卫生 ----
     try:
         tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True,

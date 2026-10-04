@@ -85,8 +85,11 @@ export class SpectrumUtil {
   }
 
   /**
-   * 取某一帧的 24 个频段强度（0..255）。
-   * 越界钳制到最后一帧（契约 §7：`min(..., frames - 1)`）。
+   * 取某一帧的 24 个频段强度（0..255），**整数帧、不插值**。
+   *
+   * 保留它是为了兼容"只需要最近一帧"的场景（例如调试或非逐帧渲染的调用方）。
+   * 播放页的逐帧渲染请用 `bandsAtInterpolated` —— 频谱数据 20Hz（frameMs=50）
+   * 而渲染 60fps，直接取整帧会出现"连续 3 帧不动、第 4 帧跳变"的阶跃感。
    */
   static bandsAt(data: SpectrumData, positionMs: number): number[] {
     if (data.frames <= 0 || data.bands <= 0 || data.bytes.length === 0) {
@@ -99,6 +102,36 @@ export class SpectrumUtil {
     for (let i = 0; i < data.bands; i++) {
       const index: number = start + i;
       out.push(index < data.bytes.length ? data.bytes[index] : 0);
+    }
+    return out;
+  }
+
+  /**
+   * 帧间线性插值取 24 个频段（返回 0..255 的浮点值）。
+   *
+   * 为什么需要：后端频谱是 **20Hz**（`frameMs = 50`），而屏幕是 60fps ——
+   * 按整数帧取会让连续 3 个渲染帧读到同一份数据，"三帧不动、一帧跳变"。
+   * 按位置的小数部分在 i0 / i1 两帧之间线性插值，时间轴仍然与音频对齐，
+   * 但视觉上是连续变化的。
+   *
+   * 边界：越界钳制到最后一帧（与 `bandsAt` 一致，契约 §7 的取帧算法）。
+   */
+  static bandsAtInterpolated(data: SpectrumData, positionMs: number): number[] {
+    if (data.frames <= 0 || data.bands <= 0 || data.bytes.length === 0) {
+      return [];
+    }
+    const pos: number = Math.max(0, positionMs) / data.frameMs;
+    const i0: number = Math.max(0, Math.min(Math.floor(pos), data.frames - 1));
+    const i1: number = Math.min(i0 + 1, data.frames - 1);
+    const k: number = i1 === i0 ? 0 : Math.min(Math.max(pos - i0, 0), 1);
+
+    const s0: number = i0 * data.bands;
+    const s1: number = i1 * data.bands;
+    const out: number[] = [];
+    for (let i = 0; i < data.bands; i++) {
+      const a: number = s0 + i < data.bytes.length ? data.bytes[s0 + i] : 0;
+      const b: number = s1 + i < data.bytes.length ? data.bytes[s1 + i] : 0;
+      out.push(a + (b - a) * k);
     }
     return out;
   }

@@ -20,6 +20,7 @@ import { LrcLine, PlayMode, Song, SongLyric, TrackModel } from '../../types/comm
 import { LrcParser } from '../../utils/LrcParser';
 import { NavBar } from '../../components/common/NavBar';
 import { LoadingView } from '../../components/common/LoadingView';
+import { displaySync } from '@kit.ArkGraphics2D';
 
 @Entry
 @Component
@@ -61,10 +62,58 @@ struct PlayDetailPage {
   private globalData: GlobalDataManager = GlobalDataManager.getInstance();
   private rotateTimer: number = -1;
   private spectrumTimer: number = -1;
+  /** displaySync 帧调度器；为 null 表示走 setInterval 兜底 */
+  private spectrumSync: displaySync.DisplaySync | null = null;
+
+  /* ------------------------------ 本地时钟（频谱补间） ------------------------------ */
+  /*
+   * 为什么需要：AVPlayer 的 timeUpdate 不是时钟，是事件（实测约 4Hz）。
+   * 频谱数据是 20Hz（frameMs = 50），用 4Hz 的 currentTime 取帧等于丢掉 4/5 的帧，
+   * 帧间插值也就无从谈起（位置本身都是跳的）→ 视觉上是阶跃跳变。
+   * 做法：把 onProgress 当作「对表信号」，每帧用 Date.now() 推算此刻位置。
+   *
+   * ⚠ 这个时钟**只用于显示**。播放上报必须用真实 currentTime
+   *   （契约 §2 的 30 秒口径，见 GlobalDataManager.onPlaybackProgress）。
+   */
+  private clockAnchorMs: number = 0;
+  private clockAnchorAt: number = 0;
+  private clockPlaying: boolean = false;
+
+  /** 对表：把本地时钟对齐到给定的播放位置 */
+  private syncClock(currentMs: number, playing: boolean): void {
+    this.clockAnchorMs = isNaN(currentMs) || currentMs < 0 ? 0 : currentMs;
+    this.clockAnchorAt = Date.now();
+    this.clockPlaying = playing;
+  }
+
+  /** 此刻位置（毫秒）：播放中按真实流逝时间线性推进，暂停时冻结在当前锚点 */
+  private nowMs(): number {
+    if (!this.clockPlaying) {
+      return this.clockAnchorMs;
+    }
+    const elapsed: number = Date.now() - this.clockAnchorAt;
+    return this.clockAnchorMs + (elapsed > 0 ? elapsed : 0);
+  }
   /** 单击 / 双击判定窗口（毫秒）：落在此窗口内的第二次点击视为双击暂停 */
   private static readonly DOUBLE_TAP_WINDOW: number = 260;
   /** 下拉收起阈值（像素）：拖动位移超过该值松手即返回上一页 */
   private static readonly PULL_DOWN_CLOSE_THRESHOLD: number = 48;
+  /** 频谱节拍兜底周期（毫秒）：displaySync 不可用时用定时器，16ms ≈ 60fps */
+  private static readonly SPECTRUM_FRAME_MS: number = 16;
+  /**
+   * 频谱柱子的隐式动画时长（毫秒）。
+   * 对齐数据帧长（契约 §7 的 frameMs = 50）—— 太长会变成低通滤波，
+   * 快速起伏的段落显得迟钝；同时它不该超过一个渲染节拍太多，否则与逐帧高度互相打断。
+   */
+  private static readonly SPECTRUM_BAR_ANIM_MS: number = 50;
+  /**
+   * 模拟动画的相位基准刻度（毫秒）。
+   * 原实现按「每 90ms 自增一次的计数值」算相位；节拍改成 ~16ms 后，
+   * 按计数值会让动画快 5 倍多。改用真实时间后，90 作为刻度即可保持原有观感速度。
+   */
+  private static readonly SIM_ANIM_PHASE_MS: number = 90;
+  /** 模拟动画的相位起点（进页面时记账，保证速度恒定且不随暂停重置） */
+  private simAnimAnchorAt: number = Date.now();
   /** 下拉拖动时的整页位移（视觉反馈） */
   @State pageDragOffset: number = 0;
   private discTapTimer: number = -1;
@@ -72,6 +121,8 @@ struct PlayDetailPage {
 
   private playListener: (isPlaying: boolean) => void = (isPlaying: boolean) => {
     this.isPlaying = isPlaying;
+    // 播放态变化时对表：暂停要冻结时钟，恢复要从当前位置继续
+    this.syncClock(this.audioManager.getCurrentTime(), isPlaying);
     if (isPlaying) {
       this.startRotation();
       this.startSpectrum();
@@ -86,6 +137,10 @@ struct PlayDetailPage {
     if (!this.dragging) {
       this.progress = currentTime;
     }
+    // 进度回调就是本地时钟的对表信号（频谱按 nowMs() 取帧，不直接用 currentTime）
+    if (!this.dragging) {
+      this.syncClock(currentTime, this.audioManager.isPlaying());
+    }
     // 按毫秒定位当前歌词行；仅在无时间轴时跳过，避免纯文本歌词被误标
     if (this.lyricSynced && this.lyricLines.length > 0) {
       this.updateLyricIndex(currentTime);
@@ -97,6 +152,8 @@ struct PlayDetailPage {
     this.likeStatus = track.likeStatus;
     this.barSeed = this.seedOf(track.id);
     this.progress = 0;
+    // 切歌：本地时钟归零，避免频谱还停在上首歌的位置
+    this.syncClock(0, this.audioManager.isPlaying());
     // 切歌后重新拉取歌词、频谱与相似歌曲，并复位高亮
     this.loadLyric(track.id);
     this.loadSpectrum(track.id);
@@ -119,6 +176,8 @@ struct PlayDetailPage {
       this.barSeed = this.seedOf(track.id);
       this.duration = this.audioManager.getDuration();
       this.progress = this.audioManager.getCurrentTime();
+      // 进页面先对一次表，避免频谱从 0 开始跳
+      this.syncClock(this.progress, this.audioManager.isPlaying());
       this.loadLyric(track.id);
       this.loadSpectrum(track.id);
       this.loadSimilar(track.id);
@@ -129,6 +188,25 @@ struct PlayDetailPage {
       this.startRotation();
       this.startSpectrum();
     }
+  }
+
+  /**
+   * 页面重新可见时（从二级页返回等）重新对表。
+   *
+   * 为什么必须做：`displaySync`/`setInterval` 的节拍在 `aboutToAppear` 里起，
+   * 而本页是 `@Entry` 路由页 —— 从评论页返回时 `aboutToAppear` **不会**再触发，
+   * 但时钟锚点已经旧了（离开期间音频还在放），不对表的话频谱会落后一大截。
+   */
+  onPageShow(): void {
+    this.syncClock(this.audioManager.getCurrentTime(), this.audioManager.isPlaying());
+    if (this.audioManager.isPlaying()) {
+      this.startSpectrum();
+    }
+  }
+
+  /** 页面不可见时停掉帧调度，避免在后台空转烧电；回到前台由 onPageShow 重启 */
+  onPageHide(): void {
+    this.stopSpectrum();
   }
 
   aboutToDisappear(): void {
@@ -369,16 +447,51 @@ struct PlayDetailPage {
     }
   }
 
+/**
+   * 启动频谱节拍。
+   *
+   * 优先用 `displaySync`（跟屏幕刷新率，由系统调度，API 11 起可用；
+   * 本机 SDK 6.0.0(20) 已确认存在该 d.ts 与 @kit.ArkGraphics2D 导出）；
+   * 不可用时退化为 16ms 的 setInterval（约 60fps）。
+   *
+   * ⚠ **真实频谱与模拟动画共用这一个节拍**：此前模拟动画走 90ms 定时器、
+   * 真实数据靠 4Hz 的 timeUpdate，两者帧率不同，从"无频谱"切到"有频谱"会突然变速。
+   */
   private startSpectrum(): void {
-    if (this.spectrumTimer !== -1) {
+    if (this.spectrumTimer !== -1 || this.spectrumSync !== null) {
       return;
     }
-    this.spectrumTimer = setInterval(() => {
-      this.spectrumTick++;
-    }, 90);
+    try {
+      const sync: displaySync.DisplaySync = displaySync.create();
+      sync.setExpectedFrameRateRange({ min: 30, max: 120, expected: 60 });
+      sync.on('frame', () => {
+        // 只要自增版本号即可：build 里读了它，会驱动 24 根柱子重算高度
+        this.spectrumTick++;
+      });
+      sync.start();
+      this.spectrumSync = sync;
+      return;
+    } catch (error) {
+      // 设备/SDK 不支持 displaySync：降级为定时器，并在日志里留下实际走了哪条路
+      console.warn('displaySync 不可用，频谱改用 16ms 定时器: ' + JSON.stringify(error));
+      this.spectrumSync = null;
+    }
+    if (this.spectrumTimer === -1) {
+      this.spectrumTimer = setInterval(() => {
+        this.spectrumTick++;
+      }, PlayDetailPage.SPECTRUM_FRAME_MS);
+    }
   }
 
   private stopSpectrum(): void {
+    if (this.spectrumSync !== null) {
+      try {
+        this.spectrumSync.stop();
+      } catch (error) {
+        console.warn('停止 displaySync 失败: ' + JSON.stringify(error));
+      }
+      this.spectrumSync = null;
+    }
     if (this.spectrumTimer !== -1) {
       clearInterval(this.spectrumTimer);
       this.spectrumTimer = -1;
@@ -409,11 +522,18 @@ struct PlayDetailPage {
     return FormatUtil.formatPlayCount(count) + ' 次播放';
   }
 
-  /** 频谱高度：中间高两侧低的钟形分布，叠加逐帧波动 */
+  /**
+   * 模拟频谱高度：中间高两侧低的钟形分布，叠加逐帧波动。
+   *
+   * ⚠ 相位取自**真实流逝时间**而不是 `spectrumTick` 的计数值 ——
+   * 本轮把节拍从 90ms 提到 ~16ms（displaySync）后，按计数值算相位会让模拟动画
+   * 快 5 倍多。用时间算，则无论节拍多少 fps，动画速度都恒定。
+   */
   private barHeight(index: number, total: number): number {
     const center: number = (total - 1) / 2;
     const bell: number = 1 - 0.55 * Math.abs(index - center) / center;
-    const wave: number = 0.55 + 0.45 * Math.abs(Math.sin(this.spectrumTick * 0.16 + index * 0.85 + this.barSeed * 0.01));
+    const phase: number = (Date.now() - this.simAnimAnchorAt) / PlayDetailPage.SIM_ANIM_PHASE_MS;
+    const wave: number = 0.55 + 0.45 * Math.abs(Math.sin(phase * 0.16 + index * 0.85 + this.barSeed * 0.01));
     return Math.max(4, 54 * bell * wave);
   }
 
@@ -695,7 +815,10 @@ struct PlayDetailPage {
             .borderRadius(2)
             .backgroundColor(ThemeUtil.getColor('primary'))
             .opacity(0.35 + 0.55 * (1 - Math.abs(index - 11.5) / 11.5))
-            .animation({ duration: Motion.PULSE, curve: Curve.Linear })
+            // 动画时长对齐数据帧长（契约 §7 的 frameMs=50），不是原来的 Motion.PULSE(90)：
+            // 90ms 的隐式动画与 ~16ms 的逐帧高度变化互相打断，反而更抖；
+            // 50ms 相当于只补上帧间的空隙，不做二次低通滤波。
+            .animation({ duration: PlayDetailPage.SPECTRUM_BAR_ANIM_MS, curve: Curve.Linear })
         }, (index: number) => index.toString())
     }
     .width('100%')
@@ -716,7 +839,10 @@ struct PlayDetailPage {
     if (data === null) {
       return this.barHeight(index, total);
     }
-    const bands: number[] = SpectrumUtil.bandsAt(data, this.progress);
+    // ⚠ 用**本地时钟**取帧，不用 this.progress ——
+    // 后者挂在 timeUpdate 上（约 4Hz），而频谱是 20Hz、渲染是 60fps，
+    // 用 4Hz 的位置取帧会丢掉 4/5 的数据，插值也无从谈起（位置本身就是跳的）。
+    const bands: number[] = SpectrumUtil.bandsAtInterpolated(data, this.nowMs());
     if (index >= bands.length) {
       return 4;
     }
@@ -751,6 +877,8 @@ struct PlayDetailPage {
               this.dragging = false;
               this.progress = value;
               this.audioManager.seekTo(value);
+              // 拖完立刻对表：频谱/歌词要马上跟到新位置，不用等下一次 timeUpdate
+              this.syncClock(value, this.audioManager.isPlaying());
             }
           })
         Text(FormatUtil.formatTime(this.duration))
