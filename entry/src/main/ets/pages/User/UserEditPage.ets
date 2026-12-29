@@ -112,32 +112,49 @@ struct UserEditPage {
     }
   }
 
+  private async cropAvatarData(uri: string): Promise<ArrayBuffer> {
+    const source: image.ImageSource = image.createImageSource(uri);
+    try {
+      const pixelMap: image.PixelMap = await source.createPixelMap();
+      try {
+        const info: image.ImageInfo = await pixelMap.getImageInfo();
+        const side: number = Math.min(info.size.width, info.size.height);
+        const region: image.Region = {
+          x: Math.floor((info.size.width - side) / 2),
+          y: Math.floor((info.size.height - side) / 2),
+          size: { width: side, height: side }
+        };
+        await pixelMap.crop(region);
+        const packer: image.ImagePacker = image.createImagePacker();
+        try {
+          const options: image.PackingOption = { format: 'image/jpeg', quality: 90 };
+          return await packer.packToData(pixelMap, options);
+        } finally {
+          await packer.release();
+        }
+      } finally {
+        await pixelMap.release();
+      }
+    } finally {
+      await source.release();
+    }
+  }
+
   /** 居中裁剪为正方形并输出 JPEG */
   private async cropToSquare(uri: string): Promise<string> {
     try {
-      const source = image.createImageSource(uri);
-      const pixelMap = await source.createPixelMap();
-      const info = pixelMap.getImageInfoSync();
-      const side: number = Math.min(info.size.width, info.size.height);
-      const region: image.Region = {
-        x: Math.floor((info.size.width - side) / 2),
-        y: Math.floor((info.size.height - side) / 2),
-        size: { width: side, height: side }
-      };
-      pixelMap.cropSync(region);
-      const packer = image.createImagePacker();
-      const data = await packer.packToData(pixelMap, { format: 'image/jpeg', quality: 90 });
-      pixelMap.release();
-      source.release();
-
+      const data: ArrayBuffer = await this.cropAvatarData(uri);
       const context = AppContext.getContext();
       if (context === null) {
         return '';
       }
       const filePath: string = context.cacheDir + '/avatar_' + Date.now().toString() + '.jpg';
-      const file = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-      fs.writeSync(file.fd, data);
-      fs.closeSync(file);
+      const file: fs.File = await fs.open(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+      try {
+        await fs.write(file.fd, data);
+      } finally {
+        await fs.close(file);
+      }
       return 'file://' + filePath;
     } catch (error) {
       console.error('裁剪头像失败: ' + JSON.stringify(error));

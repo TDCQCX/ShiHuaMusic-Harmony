@@ -155,23 +155,23 @@ struct AlbumListPage {
   }
 
   @Builder
-  private albumCard(album: Album) {
+  private albumCard(entry: RepeatItem<Album>) {
     Column() {
-      Image(SafeUtil.image(album.coverUrl, $r('app.media.default_cover')))
+      Image(SafeUtil.image(entry.item.coverUrl, $r('app.media.default_cover')))
         .width(104)
         .height(104)
         .borderRadius(ThemeUtil.getBorderRadius('md'))
         .objectFit(ImageFit.Cover)
         .backgroundColor(ThemeUtil.getColor('surfaceVariant'))
       // 专辑名原样展示（可能带未闭合括号，契约 §8 明确要求不要清洗）
-      Text(album.title)
+      Text(entry.item.title)
         .fontSize(ThemeUtil.getFontSize('sm'))
         .fontColor(ThemeUtil.getColor('textPrimary'))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width(104)
         .margin({ top: ThemeUtil.getSpacing('sm') })
-      Text(SafeUtil.text(album.artistName) + ' · ' + album.songCount.toString() + ' 首')
+      Text(SafeUtil.text(entry.item.artistName) + ' · ' + entry.item.songCount.toString() + ' 首')
         .fontSize(ThemeUtil.getFontSize('xs'))
         .fontColor(ThemeUtil.getColor('textHint'))
         .maxLines(1)
@@ -181,7 +181,7 @@ struct AlbumListPage {
     }
     .width(104)
     .alignItems(HorizontalAlign.Start)
-    .onClick(() => NavUtil.push('pages/Album/AlbumDetailPage', { albumId: album.albumId }))
+    .onClick(() => NavUtil.push('pages/Album/AlbumDetailPage', { albumId: entry.item.albumId }))
     .clickEffect({ level: ClickEffectLevel.LIGHT })
   }
 
@@ -209,11 +209,14 @@ struct AlbumListPage {
         } else {
           // 三列卡片：专辑封面是方图，网格比列表更省空间
           Grid() {
-            ForEach(this.albums, (album: Album) => {
-              GridItem() {
-                this.albumCard(album)
-              }
-            }, (album: Album) => album.albumId.toString())
+            Repeat<Album>(this.albums)
+              .each((entry: RepeatItem<Album>) => {
+                GridItem() {
+                  this.albumCard(entry)
+                }
+              })
+              .key((album: Album) => album.albumId.toString())
+              .virtualScroll()
 
             if (this.loadingMore) {
               GridItem() {
