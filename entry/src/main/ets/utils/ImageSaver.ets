@@ -32,8 +32,8 @@ export class ImageSaver {
     }
     const dir: string = context.cacheDir + '/' + ImageSaver.TEMP_DIR_NAME;
     try {
-      if (!fs.accessSync(dir)) {
-        fs.mkdirSync(dir, true);
+      if (!(await fs.access(dir))) {
+        await fs.mkdir(dir, true);
       }
     } catch (error) {
       console.warn('创建图片缓存目录失败（可能已存在）: ' + JSON.stringify(error));
@@ -52,9 +52,12 @@ export class ImageSaver {
           console.warn('下载图片失败，HTTP ' + response.responseCode.toString());
           return '';
         }
-        const file = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-        fs.writeSync(file.fd, response.result as ArrayBuffer);
-        fs.closeSync(file);
+        const file: fs.File = await fs.open(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+        try {
+          await fs.write(file.fd, response.result as ArrayBuffer);
+        } finally {
+          await fs.close(file);
+        }
         return filePath;
       } finally {
         httpRequest.destroy();
